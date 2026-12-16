@@ -487,6 +487,7 @@ class MainWindow(QMainWindow):
         mic.set_state({"cargando": "loading", "escuchando": "listening", "parado": "idle"}[state])
         # Mientras se dicta, deshacer mezclaría el texto que llega con lo que escribe el usuario.
         self.editor.setUndoRedoEnabled(state == "parado")
+        self.editor.set_following(state == "escuchando")
         if state == "parado":
             self.editor.set_partial("")
         self._refresh_status()

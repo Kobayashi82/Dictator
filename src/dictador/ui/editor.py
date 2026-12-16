@@ -90,6 +90,7 @@ class DictationEditor(QTextEdit):
         self._partial = ""  # lo que se está diciendo ahora, aún sin cerrar
         self._partial_cursor: QTextCursor | None = None  # selección que cubre ese texto en el documento
         self.show_marks = True  # marcas de estado en el margen (la vista sencilla las oculta)
+        self._follow = False  # mientras se dicta, la vista acompaña al texto que va llegando
         self._margins = (MARGIN, MARGIN, MARGIN, MARGIN)  # izquierda, arriba, derecha, abajo
         self._flash_pid = ""
         self._flash = QVariantAnimation(self, duration=1800, startValue=1.0, endValue=0.0,
@@ -410,7 +411,15 @@ class DictationEditor(QTextEdit):
         """Cambio de tema: los colores de los párrafos salen de `style`."""
         self.refresh_formats()
 
+    def set_following(self, on: bool) -> None:
+        """Mientras se dicta, la hoja baja sola hasta el final (con su margen de abajo) para ver lo que se dice."""
+        self._follow = on
+        if on:
+            self._scroll_to_bottom()
+
     def _at_bottom(self) -> bool:
+        if self._follow:
+            return True
         bar = self.verticalScrollBar()
         return bar.value() >= bar.maximum() - 4
 

@@ -51,10 +51,10 @@ class Settings:
     models_dir: str = ""
     input_device: str = ""  # nombre del micrófono; vacío = predeterminado
     autosave_s: int = 60
-    font_size: int = 18
+    font_size: int = 14
     theme: str = "sistema"  # claro | oscuro | sistema (el de Windows)
     language: str = ""  # es | en: interfaz y dictado; vacío = el de Windows
-    document_italic: bool = True  # el texto en cursiva, como lo que aparece mientras se habla
+    document_italic: bool = False  # el texto en cursiva, como lo que aparece mientras se habla
     onboarding_done: bool = False  # el asistente de la primera vez ya se completó
     voice_commands: bool = True
     dictate_key: str = "F9"  # tecla para empezar y parar de hablar (mantenida, para al soltarla)
@@ -84,7 +84,7 @@ class Settings:
     glossary: list[str] = field(default_factory=list)
     # «idioma/modo» («es/prosa», «en/poesia») → instrucciones propias del corrector (si no, las de serie)
     custom_prompts: dict[str, str] = field(default_factory=dict)
-    highlight_changes: bool = False  # mostrar marcas y cambios del corrector (vista avanzada)
+    highlight_changes: bool = True  # mostrar marcas y cambios del corrector (vista avanzada)
 
     # Corrector integrado (llama-server propio; rutas vacías = lo descargado en la carpeta de modelos)
     managed_enabled: bool = False

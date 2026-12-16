@@ -28,7 +28,7 @@ def system_language() -> str:
 
         return "es" if QLocale.system().language() == QLocale.Language.Spanish else "en"
     except Exception:  # noqa: BLE001
-        return "es"
+        return "en"
 
 
 def N_(text: str) -> str:  # noqa: N802 (como en gettext)

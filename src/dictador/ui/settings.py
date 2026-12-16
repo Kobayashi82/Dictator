@@ -229,9 +229,10 @@ class SettingsDialog(QDialog):
         self.theme = SegmentedControl([(k, tr(THEME_LABELS[k]), "") for k in THEMES])
         self.theme.set_current(s.theme if s.theme in THEMES else "claro", animate=False)
         self._option(card, tr("Colores"), tr("Claro como el papel, u oscuro para descansar la vista."), self.theme)
-        # Cada idioma con su propio nombre: quien no entiende el actual reconoce el suyo.
-        self.language = SegmentedControl([(k, LANGUAGE_LABELS[k], "") for k in LANGUAGES])
-        self.language.set_current(language(), animate=False)
+        # Cada idioma con su propio nombre: quien no entiende el actual reconoce el suyo. «Windows» (vacío) sigue
+        # el idioma del sistema: español si Windows está en español, inglés en cualquier otro caso.
+        self.language = SegmentedControl([("", "Windows", "")] + [(k, LANGUAGE_LABELS[k], "") for k in LANGUAGES])
+        self.language.set_current(s.language if s.language in LANGUAGES else "", animate=False)
         self._option(card, "Idioma · Language",
                      tr("Del programa y de lo que dicta. El programa se reinicia para cambiarlo."), self.language)
         self.font_size = _Stepper(s.font_size, FONT_SIZES)
@@ -483,8 +484,7 @@ class SettingsDialog(QDialog):
         return replace(
             s,
             theme=self.theme.current(),
-            # Sin tocar, se queda como estaba (vacío = el de Windows).
-            language=s.language if self.language.current() == language() else self.language.current(),
+            language=self.language.current(),  # vacío = el de Windows
             font_size=self.font_size.value(),
             document_italic=self.italic.isChecked(),
             input_device=self.device.currentData() or "",
