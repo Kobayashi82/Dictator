@@ -50,7 +50,8 @@ class ModelPack:
 
 
 _SILERO = "istupakov/silero-vad-onnx", "b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6"
-_PARAKEET = "istupakov/parakeet-tdt-0.6b-v3-onnx", "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"
+# El commit de la etiqueta «onnx-asr-v0.13»: el autor reescribe a veces el historial, y los commits sin etiqueta dan 404.
+_PARAKEET = "istupakov/parakeet-tdt-0.6b-v3-onnx", "a332dd0b85e0d8c8486ef1b833aea3e89213d725"
 _QWEN = "unsloth/Qwen3.5-2B-GGUF", "f6d5376be1edb4d416d56da11e5397a961aca8ae"
 
 SILERO = ModelPack(
