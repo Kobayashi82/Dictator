@@ -99,7 +99,7 @@ class DictationEngine(QObject):
 
     # -- modelo ---------------------------------------------------------------------------------------------------
 
-    def _ensure_asr(self):
+    def ensure_asr(self):
         with self._asr_lock:
             if self._asr is None:
                 if self.fake_asr:
@@ -117,7 +117,7 @@ class DictationEngine(QObject):
 
         def run():
             try:
-                self._ensure_asr()
+                self.ensure_asr()
             except Exception:
                 pass  # el error se mostrará al empezar a dictar
 
@@ -197,7 +197,7 @@ class DictationEngine(QObject):
         capture = None
         recorder = None
         try:
-            self._ensure_asr()
+            self.ensure_asr()
             vad = SileroVad(self.settings.models_path() / "silero-vad")
             s = self.settings
             pauses = self._pauses
@@ -266,7 +266,7 @@ class DictationEngine(QObject):
     def _fake_loop(self) -> None:
         """--fake-asr: una frase cada ~1,5 s (que aparece palabra a palabra) y un párrafo cada cuatro."""
         self.state.emit("escuchando")
-        asr = self._ensure_asr()
+        asr = self.ensure_asr()
         count = 0
         t0 = time.monotonic()
         while self._running.is_set():
@@ -296,7 +296,7 @@ class DictationEngine(QObject):
             if isinstance(item, _Partial):
                 try:
                     if item.seq == self._seq:
-                        text = self._ensure_asr().transcribe(item.audio)
+                        text = self.ensure_asr().transcribe(item.audio)
                         if item.seq == self._seq:  # sin frase cerrada mientras tanto
                             self.partial.emit(text)
                 except Exception:  # noqa: BLE001
@@ -309,7 +309,7 @@ class DictationEngine(QObject):
                 self.paragraph_break.emit()
                 continue
             try:
-                text = self._ensure_asr().transcribe(item)
+                text = self.ensure_asr().transcribe(item)
             except Exception as e:  # noqa: BLE001
                 self.error.emit(tr("Error al transcribir: {error}", error=e))
                 text = ""

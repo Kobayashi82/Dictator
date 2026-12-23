@@ -17,7 +17,7 @@ Todo pasa en el propio equipo (solo hace falta conexión para descargar los mode
 
 ## Descargar e instalar
 
-Descarga **`Instalar Dictador.exe`** (~64 MB) de la [última versión](https://gitea.kobayashi82.net/Kobayashi82/Dictator/releases/latest).
+Descarga **`Instalar Dictador.exe`** (~85 MB) de la [última versión](https://gitea.kobayashi82.net/Kobayashi82/Dictator/releases/latest).
 
 Instala para el usuario sin pedir permisos de administrador, pone el icono en el escritorio y en el menú Inicio y
 hace que los documentos `.dictador` se abran con doble clic. Al abrir el programa por primera vez, un **asistente**
@@ -90,6 +90,9 @@ y el párrafo se queda con el texto de Parakeet; se puede reintentar después de
 
 - Documento `.dictador` (JSON): todos los párrafos con original, corrección y estado. Al reabrirlo, el dictado sigue
   al final.
+- **Transcribir archivos** (`Ctrl+T` o **Más › Transcribir archivos de audio**): elige uno o varios audios o vídeos
+  (`.wav`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.flac`, `.mp4`…) y los escribe en un documento nuevo, con el modo elegido
+  y el corrector. Si son varios, cada uno empieza con su nombre como título. «Parar» lo detiene y deja lo ya escrito.
 - Guardar como Word (`Ctrl+E`), exportar a `.md` y `.txt`; importar `.txt` y `.md`.
 - Copia de recuperación cada 60 s.
 - Modelos en `%LOCALAPPDATA%\Dictador\models`; ajustes en `%APPDATA%\Dictador\config.json`.
@@ -101,6 +104,7 @@ y el párrafo se queda con el texto de Parakeet; se puede reintentar después de
 | `F9` | Empezar / parar de hablar (configurable) |
 | `Ctrl+Intro` | Nuevo párrafo |
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | Nuevo / abrir / guardar |
+| `Ctrl+T` | Transcribir archivos de audio |
 | `Ctrl+E` | Guardar como documento de Word |
 | `Ctrl+P` | Imprimir |
 | `Ctrl++` / `Ctrl+-` | Letra más grande / más pequeña |
@@ -115,7 +119,7 @@ Python 3.12, PySide6 y [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run dictador                          # la app
 uv run dictador --fake-asr --fake-llm    # sin micrófono, modelos ni LLM
-uv run dictador --transcribe audio.wav   # diagnóstico: VAD + Parakeet sobre un .wav de 16 kHz mono
+uv run dictador --transcribe audio.mp3   # diagnóstico: VAD + Parakeet sobre un archivo de audio
 uv run pytest                            # tests
 ```
 

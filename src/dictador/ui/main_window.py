@@ -23,11 +23,13 @@ from PySide6.QtWidgets import (
 
 from dictador import commands
 from dictador.i18n import N_, language, system_language, tr
+from dictador.audio.files import EXTENSIONS as AUDIO_EXTENSIONS
 from dictador.config import Settings, localdata_dir, recovery_dir
 from dictador.doc import storage
 from dictador.doc.model import DocumentModel
 from dictador.engine import DictationEngine
 from dictador.llm.queue import CorrectionJob, CorrectionQueue
+from dictador.transcriber import FileTranscriber
 from dictador.ui import style
 from dictador.ui.dialogs import DiffDialog, GlossaryDialog
 from dictador.ui.editor import DictationEditor
@@ -145,6 +147,15 @@ class _Canvas(QWidget):
         self._status_anim.setEndValue(0.0)
         self._status_anim.start()
 
+    def update_status(self, text: str) -> None:
+        """Cambia el texto sin transición (un porcentaje que avanza no debe parpadear)."""
+        if not self._next_status:
+            self.set_status(text)
+            return
+        self._next_status = text
+        if self._status_anim.endValue() != 0.0 or self._status_anim.state() != QPropertyAnimation.State.Running:
+            self.status.setText(text)
+
     def _status_swap(self) -> None:
         if self._status_anim.endValue() == 0.0:
             self.status.setText(self._next_status)
@@ -192,6 +203,17 @@ class MainWindow(QMainWindow):
         self.engine.speaking.connect(self._on_speaking)
         self.engine.recording_saved.connect(
             lambda path: self.notify(tr("Audio de diagnóstico guardado en {path}", path=path)))
+
+        self.transcriber = FileTranscriber(settings, self.engine.ensure_asr, fake=fake_asr, parent=self)
+        self.transcriber.file_started.connect(self._on_file_started)
+        self.transcriber.sentence.connect(self._on_file_sentence)
+        self.transcriber.paragraph_break.connect(self._on_file_break)
+        self.transcriber.progress.connect(self._on_file_progress)
+        self.transcriber.finished.connect(self._on_file_finished)
+        self._file_job = 0  # trabajo de transcripción en marcha (0: ninguno)
+        self._file_count = 0
+        self._file_name = ""
+        self._file_percent = 0
 
         self.corrector = CorrectionQueue(self)
         self.corrector.started.connect(self._on_correction_started)
@@ -256,6 +278,7 @@ class MainWindow(QMainWindow):
         self.act_print = self._action(tr("Imprimir…"), self.file_print, QKeySequence.StandardKey.Print)
         self.act_export = self._action(tr("Exportar como texto o Markdown…"), self.file_export)
         self.act_import = self._action(tr("Importar un texto…"), self.file_import)
+        self.act_transcribe = self._action(tr("Transcribir archivos de audio…"), self.file_transcribe, "Ctrl+T")
         self.act_bigger = self._action(tr("Letra más grande"), lambda: self.change_font(+1), "Ctrl++")
         self.act_smaller = self._action(tr("Letra más pequeña"), lambda: self.change_font(-1), "Ctrl+-")
         self.act_settings = self._action(tr("Ajustes…"), self.open_settings, "Ctrl+,")
@@ -307,6 +330,7 @@ class MainWindow(QMainWindow):
         panel.add_row(style.ICON_SAVE_AS, tr("Guardar con otro nombre…"), self.act_save_as.trigger)
         panel.add_row(style.ICON_EXPORT, tr("Exportar como texto…"), self.act_export.trigger)
         panel.add_row(style.ICON_IMPORT, tr("Importar un texto…"), self.act_import.trigger)
+        panel.add_row(style.ICON_AUDIO, tr("Transcribir archivos de audio…"), self.act_transcribe.trigger)
         panel.add_section(tr("Corrección"))
         panel.add_row(style.ICON_BOOK, tr("Nombres y palabras especiales…"), self.act_glossary.trigger)
         panel.add_row(style.ICON_HIGHLIGHT, tr("Marcar lo que se ha corregido"), self._toggle_highlight,
@@ -332,6 +356,10 @@ class MainWindow(QMainWindow):
 
     def _refresh_status(self) -> None:
         state = self.canvas.mic.state
+        if self._file_job:
+            self.canvas.update_status(
+                tr("Transcribiendo «{name}»… {percent} %", name=self._file_name, percent=self._file_percent))
+            return
         if state == "loading":
             text = tr("Preparando el micrófono…")
         elif state == "listening":
@@ -351,7 +379,7 @@ class MainWindow(QMainWindow):
             self.start_dictation()
 
     def start_dictation(self) -> None:
-        if self.engine.running or not self.ensure_models():
+        if self.engine.running or self._file_job or not self.ensure_models():
             return
         self.engine.set_mode(self.model.mode)
         self.engine.start()
@@ -390,6 +418,10 @@ class MainWindow(QMainWindow):
 
     def _press(self, source: str) -> None:
         """`source`: "button" o "key" (la tecla de hablar)."""
+        if self._file_job:  # mientras se transcribe un archivo, «Parar» es dejar de transcribirlo
+            self._press_at = None
+            self.transcriber.cancel()
+            return
         if self.engine.running:
             self._press_at = None
             self.stop_dictation()
@@ -506,6 +538,83 @@ class MainWindow(QMainWindow):
         else:
             self.notify(title)
 
+    # -- transcribir archivos ---------------------------------------------------------------------------------------
+
+    def file_transcribe(self) -> None:
+        """Elige uno o varios archivos de audio y los transcribe en un documento nuevo."""
+        if self._file_job or self.engine.running:
+            self.notify(tr("Pulse «Parar» antes de transcribir otro archivo."))
+            return
+        if not self.ensure_models() or not self.maybe_save():
+            return
+        patterns = " ".join(f"*{e}" for e in AUDIO_EXTENSIONS)
+        names, _ = QFileDialog.getOpenFileNames(
+            self, tr("Transcribir archivos de audio"), str(documents_dir()),
+            tr("Audio y vídeo ({patterns})", patterns=patterns) + ";;" + tr("Todos los archivos (*)"),
+        )
+        if names:
+            self.transcribe_files([Path(n) for n in names])
+
+    def transcribe_files(self, files: list[Path]) -> None:
+        self.path = None
+        self.model.load([], mode=self.model.mode)
+        self._update_title()
+        self._file_count = len(files)
+        self._file_name = files[0].name
+        self._file_percent = 0
+        self._file_job = self.transcriber.start(files, self.model.mode)
+        self.canvas.mic.set_state("listening")
+        self.editor.setUndoRedoEnabled(False)  # igual que al dictar
+        self.editor.set_following(True)
+        self._refresh_status()
+
+    def _abandon_transcription(self) -> None:
+        """El documento se va a sustituir por otro: lo que falte por llegar ya no vale."""
+        if self._file_job:
+            self.transcriber.cancel()
+            self._end_transcription()
+
+    def _end_transcription(self) -> None:
+        self._file_job = 0
+        self.canvas.mic.set_state("idle")
+        self.editor.setUndoRedoEnabled(True)
+        self.editor.set_following(False)
+        self._refresh_status()
+
+    def _on_file_started(self, job: int, path: str) -> None:
+        if job == self._file_job:
+            self._file_name = Path(path).name
+            if self._file_count > 1:  # con varios, cada uno empieza con su nombre como título
+                self.model.add_title(Path(path).stem)
+            self._refresh_status()
+
+    def _on_file_sentence(self, job: int, text: str) -> None:
+        if job == self._file_job:
+            self.on_sentence(text)
+
+    def _on_file_break(self, job: int) -> None:
+        if job == self._file_job:
+            self.model.close_paragraph(correct=True)
+
+    def _on_file_progress(self, job: int, percent: int) -> None:
+        if job == self._file_job:
+            self._file_percent = percent
+            self._refresh_status()
+
+    def _on_file_finished(self, job: int, errors: list, cancelled: bool) -> None:
+        if job != self._file_job:
+            return
+        self._end_transcription()
+        if errors:
+            tell(self, tr("No se ha podido transcribir"), "\n\n".join(f"{name}: {why}" for name, why in errors),
+                 warning=True)
+        elif cancelled:
+            self.notify(tr("Transcripción detenida"))
+        elif not any(p.text.strip() and p.style != "title" for p in self.model.paragraphs):
+            self.notify(tr("No he oído ninguna voz en la grabación"), 4000)
+        else:
+            self.notify(tr("Transcripción terminada"))
+
     # -- archivos -------------------------------------------------------------------------------------------------
 
     def _update_title(self) -> None:
@@ -529,6 +638,7 @@ class MainWindow(QMainWindow):
     def file_new(self) -> None:
         if not self.maybe_save():
             return
+        self._abandon_transcription()
         self.path = None
         self.model.load([], mode=self.model.mode)
         self._update_title()
@@ -547,6 +657,7 @@ class MainWindow(QMainWindow):
         except storage.StorageError as e:
             tell(self, tr("No se puede abrir ese documento"), str(e), warning=True)
             return False
+        self._abandon_transcription()
         self.path = path
         self.model.load(paragraphs, mode=mode, glossary=glossary)
         self.mode_control.set_current(mode, animate=False)
@@ -670,6 +781,7 @@ class MainWindow(QMainWindow):
         except OSError as e:
             tell(self, tr("No se puede leer ese archivo"), str(e), warning=True)
             return
+        self._abandon_transcription()
         self.path = None
         self.model.load(paragraphs, mode=self.model.mode, glossary=[])
         self.model.set_modified(True)
@@ -951,6 +1063,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         QApplication.instance().removeEventFilter(self)
+        self._file_job = 0
+        self.transcriber.shutdown()
         self.engine.shutdown()
         self.corrector.shutdown()
         self._stop_server()

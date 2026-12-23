@@ -14,45 +14,45 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fake-llm", action="store_true", help="corrector simulado en lugar del LLM")
     parser.add_argument(
         "--transcribe",
-        metavar="WAV",
-        help="diagnóstico: segmenta y transcribe un .wav (16 kHz mono) sin abrir la ventana",
+        metavar="AUDIO",
+        help="diagnóstico: segmenta y transcribe un archivo de audio sin abrir la ventana",
     )
     return parser.parse_args(argv)
 
 
 def transcribe_file(wav: str) -> int:
-    """Pasa un .wav por la VAD, la segmentación y Parakeet, como el micrófono. Sin consola, escribe un .txt al lado."""
+    """Pasa un archivo de audio por la VAD, la segmentación y Parakeet, como el micrófono. Sin consola, escribe un .txt al lado."""
     import time
-    import wave
-
-    import numpy as np
 
     from dictador.asr.parakeet import ParakeetASR
+    from dictador.audio.files import AudioFile, frames
     from dictador.audio.vad import FRAME, SAMPLE_RATE, Segmenter, Sentence, SileroVad
     from dictador.config import Settings
 
     settings = Settings.load()
     lines = []
     try:
-        with wave.open(wav) as w:
-            if w.getframerate() != SAMPLE_RATE or w.getnchannels() != 1 or w.getsampwidth() != 2:
-                raise ValueError("el .wav debe ser PCM de 16 bits, mono, 16 kHz")
-            audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
-        audio = np.concatenate([audio, np.zeros(SAMPLE_RATE * 4, dtype=np.float32)])
         t0 = time.perf_counter()
         asr = ParakeetASR(settings.models_path())
         vad = SileroVad(settings.models_path() / "silero-vad")
         lines.append(f"Modelos cargados en {time.perf_counter() - t0:.1f} s")
         seg = Segmenter(settings.short_pause_ms, settings.long_pause_ms, settings.vad_threshold)
-        for i in range(0, len(audio) - FRAME + 1, FRAME):
-            frame = audio[i : i + FRAME]
-            for event in seg.feed(frame, vad(frame)):
+        i = 0
+
+        def show(events):
+            for event in events:
                 if isinstance(event, Sentence):
                     t = time.perf_counter()
                     text = asr.transcribe(event.audio)
                     lines.append(f"[{i / SAMPLE_RATE:6.1f} s] ({time.perf_counter() - t:.2f} s) {text}")
                 else:
                     lines.append("--- párrafo ---")
+
+        with AudioFile(wav) as audio:
+            for frame in frames(audio.chunks(), FRAME):
+                show(seg.feed(frame, vad(frame)))
+                i += FRAME
+        show(seg.flush())
         code = 0
     except Exception as e:  # noqa: BLE001
         lines.append(f"Error: {e}")
