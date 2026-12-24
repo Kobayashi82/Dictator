@@ -1,10 +1,12 @@
-"""Asistente de la primera vez: da la bienvenida, descarga lo necesario, prueba el micrófono y explica el uso.
+"""Asistente de la primera vez: da la bienvenida, pregunta si se quiere el corrector, descarga lo necesario, prueba el
+micrófono y explica el uso.
 
 Letra grande, una idea por pantalla y nada técnico.
 """
 
 from __future__ import annotations
 
+import logging
 import threading
 
 from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt, QTimer, Signal
@@ -21,9 +23,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from dictador.i18n import N_, tr
+from dictador.i18n import N_, language, tr
 from dictador.ui import style
-from dictador.ui.widgets import Badge, Combo, MicButton, SoftProgress, StepDots
+from dictador.ui.widgets import Badge, ChoiceCard, Combo, MicButton, SoftProgress, StepDots, fit
+
+log = logging.getLogger(__name__)
 
 TEST_PHRASE = N_("Hoy hace un día precioso")
 
@@ -73,10 +77,59 @@ class _Page(QWidget):
     def can_continue(self) -> bool:
         return True
 
+    def closed(self) -> None: ...
+
+    def compact(self) -> None:
+        """Para pantallas bajas: sin el dibujo y con menos aire, para que quepa todo."""
+        self.badge.hide()
+        self.layout_.setContentsMargins(40, 20, 40, 6)
+        self.layout_.setSpacing(9)
+
+
+class CorrectorPage(_Page):
+    """Si se quiere el corrector: es lo que más ocupa y no todo el mundo lo necesita."""
+
+    def __init__(self, wizard: Onboarding):
+        from dictador.models.download import LLM_PACKS, VOICE_PACKS
+
+        super().__init__(
+            style.ICON_CHECK,
+            "SUCCESS",
+            tr("¿Quiere que se corrijan las faltas?"),
+            tr("Dictador puede repasar lo que usted dicta: quita las faltas, pone la puntuación y limpia los titubeos.\n"
+               "Lo hace en este ordenador, sin enviar nada a internet."),
+        )
+        self.wizard = wizard
+        voice = sum(p.size for p in VOICE_PACKS)
+        both = voice + sum(p.size for p in LLM_PACKS)
+        on = wizard.window.settings.corrector_enabled
+        self.yes = ChoiceCard(tr("Sí, corregir lo que dicte"),
+                              tr("Hay que descargar {size} GB, una sola vez. Mientras esté abierto usará unos 2 GB de "
+                                 "memoria.", size=_gb(both)))
+        self.no = ChoiceCard(tr("No, escribir tal como se oye"),
+                             tr("La descarga es más pequeña: {size} GB. Si cambia de idea, se activa en «Más» › "
+                                "«Ajustes».", size=_gb(voice)))
+        for card in (self.yes, self.no):
+            self.add(card)
+        self.yes.setChecked(on)
+        self.no.setChecked(not on)
+        self.yes.toggled.connect(self._chosen)
+        self.finish()
+
+    def _chosen(self, yes: bool) -> None:
+        self.wizard.window.settings.corrector_enabled = yes
+
+
+def _gb(n: int) -> str:
+    return f"{n / 1e9:.1f}".replace(".", "," if language() == "es" else ".")
+
 
 class _Downloader(QObject):
     progress = Signal(object, object, str)
     done = Signal(str)  # vacío si todo bien
+
+
+_CANCELLED = "cancelada"
 
 
 class DownloadPage(_Page):
@@ -85,23 +138,29 @@ class DownloadPage(_Page):
             style.ICON_DOWNLOAD,
             "ACCENT",
             tr("Preparando todo"),
-            tr("Estamos descargando lo que el programa necesita para entender su voz y corregir el texto.\n"
-               "Puede tardar unos minutos. No hace falta hacer nada."),
+            "",
         )
         self.wizard = wizard
         self.bar = SoftProgress()
         self.bar.setFixedWidth(460)
         self.add(self.bar)
         self.detail = _body("", 13)
-        self.add(self.detail)
+        self.layout_.addWidget(self.detail)  # a todo lo ancho: centrado, Qt le quitaba alto y cortaba el motivo
         self.retry = QPushButton(tr("Reintentar"))
         self.retry.setProperty("primary", True)
         self.retry.clicked.connect(self.start)
         self.retry.hide()
         self.add(self.retry)
+        # Con la voz ya se puede escribir: que el corrector no se deje descargar no debe impedir usar el programa.
+        self.without = QPushButton(tr("Seguir sin el corrector"))
+        self.without.clicked.connect(self._skip_corrector)
+        self.without.hide()
+        self.add(self.without)
         self.finish()
         self._ok = False
         self._running = False
+        self._packs: list = []  # los que se están descargando (o ya están)
+        self._cancel = threading.Event()
         self._worker = _Downloader(self)
         self._worker.progress.connect(self._on_progress)
         self._worker.done.connect(self._on_done)
@@ -110,24 +169,38 @@ class DownloadPage(_Page):
         from dictador.models.download import LLM_PACKS, VOICE_PACKS
 
         s = self.wizard.window.settings
-        external = s.llm_model and not s.managed_enabled
-        return list(VOICE_PACKS) + ([] if external else list(LLM_PACKS))
+        return list(VOICE_PACKS) + (list(LLM_PACKS) if s.corrector_enabled and not external_corrector(s) else [])
 
     def entered(self) -> None:
+        if self.packs() != self._packs:  # la primera vez, o ha vuelto atrás y ha elegido otra cosa
+            self._ok = False
+            if self._running:
+                self._cancel.set()  # al terminar de parar, empieza con lo nuevo
+                return
         if not self._ok and not self._running:
             self.start()
+
+    def closed(self) -> None:
+        self._cancel.set()  # lo descargado se queda: la próxima vez sigue por ahí
 
     def can_continue(self) -> bool:
         return self._ok
 
     def start(self) -> None:
-        from dictador.models.download import download_packs, pack_present
+        from dictador.models.download import DownloadCancelled, download_packs, pack_present
 
         window = self.wizard.window
         folder = window.settings.models_path()
-        packs = self.packs()
+        packs = self._packs = self.packs()
+        self._cancel = cancel = threading.Event()
         self.retry.hide()
+        self.without.hide()
         self.title.setText(tr("Preparando todo"))
+        self.text.setText(
+            tr("Estamos descargando lo que el programa necesita para entender su voz y corregir el texto.\n"
+               "Puede tardar unos minutos. No hace falta hacer nada.") if len(packs) > 2 else
+            tr("Estamos descargando lo que el programa necesita para entender su voz.\n"
+               "Puede tardar unos minutos. No hace falta hacer nada."))
         if window.fake_asr or all(pack_present(folder, p) for p in packs):
             self.bar.set_value(1.0)
             self._on_done("")
@@ -138,8 +211,11 @@ class DownloadPage(_Page):
 
         def run():
             try:
-                download_packs(packs, folder, lambda d, t, _s: worker.progress.emit(d, t, ""))
+                download_packs(packs, folder, lambda d, t, _s: worker.progress.emit(d, t, ""), cancel)
+            except DownloadCancelled:
+                worker.done.emit(_CANCELLED)
             except Exception as e:  # noqa: BLE001
+                log.exception("No se ha podido descargar")
                 worker.done.emit(str(e) or e.__class__.__name__)
             else:
                 worker.done.emit("")
@@ -153,12 +229,12 @@ class DownloadPage(_Page):
 
     def _on_done(self, error: str) -> None:
         self._running = False
+        if error == _CANCELLED:
+            if self.wizard.isVisible() and self.wizard.current() is self:
+                self.start()
+            return
         if error:
-            self.title.setText(tr("No se ha podido descargar"))
-            self.detail.setText(tr("Compruebe que el ordenador está conectado a internet y pulse «Reintentar»."))
-            self.detail.setToolTip(error)
-            self.retry.show()
-            self.wizard.update_buttons()
+            self._failed(error)
             return
         self._ok = True
         self.title.setText(tr("¡Todo preparado!"))
@@ -168,6 +244,26 @@ class DownloadPage(_Page):
         self.wizard.models_ready()
         self.wizard.update_buttons()
         QTimer.singleShot(900, lambda: self.wizard.current() is self and self.wizard.next())
+
+    def _failed(self, error: str) -> None:
+        from dictador.models.download import VOICE_PACKS, pack_present
+
+        folder = self.wizard.window.settings.models_path()
+        only_corrector = len(self._packs) > len(VOICE_PACKS) and all(pack_present(folder, p) for p in VOICE_PACKS)
+        self.title.setText(tr("No se ha podido descargar el corrector") if only_corrector
+                           else tr("No se ha podido descargar"))
+        self.text.setText(
+            tr("Lo que hace falta para entender su voz sí está. Puede volver a intentarlo o empezar a usar el programa "
+               "sin corrector y descargarlo más adelante, en «Más» › «Ajustes».") if only_corrector else
+            tr("Lo que ya se ha descargado no se pierde: al reintentar, sigue por donde iba."))
+        self.detail.setText(error)
+        self.retry.show()
+        self.without.setVisible(only_corrector)
+        self.wizard.update_buttons()
+
+    def _skip_corrector(self) -> None:
+        self.wizard.window.settings.corrector_enabled = False
+        self.start()  # con la voz ya descargada, no queda nada por bajar
 
 
 class MicTestPage(_Page):
@@ -294,7 +390,7 @@ class MicTestPage(_Page):
 
 
 class HowToPage(_Page):
-    def __init__(self, key: str = "F9"):
+    def __init__(self, settings, key: str = "F9"):
         super().__init__(style.ICON_IDEA, "WARNING", tr("Así de fácil"), "", badge=76)
         self.text.hide()
         steps = [
@@ -302,7 +398,7 @@ class HowToPage(_Page):
                                 "y hable con normalidad. Verá aparecer lo que dice.", key=key)),
             (style.ICON_ENTER, tr("Para empezar un párrafo nuevo, pulse «Nuevo párrafo»,\n"
                                   "haga una pausa larga o diga «punto y aparte».")),
-            (style.ICON_SAVE, tr("Cuando termine, pulse «Parar» y después «Guardar».\nLas faltas se corrigen solas.")),
+            (style.ICON_SAVE, tr("Cuando termine, pulse «Parar» y después «Guardar».")),
         ]
         for i, (icon, text) in enumerate(steps, 1):
             card = QFrame()
@@ -325,11 +421,24 @@ class HowToPage(_Page):
             row.addWidget(label, 1)
             card.setFixedWidth(640)
             self.add(card)
+        self.last_step = label
+        self.settings = settings
         tip = _body(tr("Si se equivoca al hablar, no pasa nada: diga la frase bien\ny el programa se queda con lo último."), 14)
         tip.setWordWrap(False)  # dos líneas fijas: con ajuste automático Qt calculaba mal el alto
         tip.setMinimumHeight(64)
         self.add(tip)
         self.finish()
+
+    def entered(self) -> None:
+        text = tr("Cuando termine, pulse «Parar» y después «Guardar».")
+        if self.settings.corrector_enabled:
+            text += "\n" + tr("Las faltas se corrigen solas.")
+        self.last_step.setText(text)
+
+
+def external_corrector(settings) -> bool:
+    """El corrector es un servidor puesto a mano en config.json: no hay que descargar el integrado."""
+    return bool(settings.llm_model) and not settings.managed_enabled
 
 
 class Onboarding(QDialog):
@@ -338,7 +447,7 @@ class Onboarding(QDialog):
         self.window = window
         self.setWindowTitle(tr("Bienvenida a Dictador"))
         self.setModal(True)
-        self.setFixedSize(840, 730)
+        self.setFixedSize(fit(self, 840, 730))
 
         welcome = _Page(
             style.ICON_MIC,
@@ -356,10 +465,16 @@ class Onboarding(QDialog):
                "Si alguna vez quiere volver a ver esta explicación,\npulse «Más» y luego «Ayuda»."),
         )
         done.finish()
+        how_to = HowToPage(window.settings, window.dictate_key_text())
         if intro_only:
-            self.pages = [HowToPage(window.dictate_key_text()), done]
+            self.pages = [how_to, done]
         else:
-            self.pages = [welcome, DownloadPage(self), MicTestPage(self), HowToPage(window.dictate_key_text()), done]
+            self.download = DownloadPage(self)
+            choice = [] if external_corrector(window.settings) else [CorrectorPage(self)]
+            self.pages = [welcome, *choice, self.download, MicTestPage(self), how_to, done]
+        if self.height() < 700:
+            for page in self.pages:
+                page.compact()
 
         self.stack = QStackedWidget()
         for page in self.pages:
@@ -374,6 +489,7 @@ class Onboarding(QDialog):
         self.forward.clicked.connect(self.next)
         bottom = QHBoxLayout()
         bottom.setContentsMargins(28, 0, 28, 24)
+        bottom.setSpacing(10)
         bottom.addWidget(self.dots, 0, Qt.AlignmentFlag.AlignVCenter)
         bottom.addStretch(1)
         bottom.addWidget(self.back)
@@ -394,7 +510,7 @@ class Onboarding(QDialog):
     def models_ready(self) -> None:
         window = self.window
         s = window.settings
-        if not (s.llm_model and not s.managed_enabled):
+        if s.corrector_enabled and not s.managed_enabled and not external_corrector(s):
             s.managed_enabled = True  # el corrector integrado, en el procesador (no toca la tarjeta gráfica)
             s.managed_device = "cpu"
         window.save_settings()
@@ -451,4 +567,11 @@ class Onboarding(QDialog):
 
     def reject(self) -> None:
         self.current().left()
+        for page in self.pages:
+            page.closed()
+        if len(self.pages) > 2:
+            if self.download.can_continue():  # ya está todo descargado: no hay por qué volver a empezar la próxima vez
+                self.window.settings.onboarding_done = True
+            self.window.save_settings()
+            self.window.configure_llm()  # puede haber cambiado de idea sobre el corrector
         super().reject()

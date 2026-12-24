@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
@@ -23,6 +24,16 @@ def free_port(preferred: int) -> int:
                 continue
             return s.getsockname()[1]
     raise OSError(tr("No hay ningún puerto libre para el corrector."))
+
+
+def server_env() -> dict[str, str]:
+    """llama-server necesita las bibliotecas de Visual C++, que un Windows recién instalado no trae. Dictador lleva las
+    suyas: se añaden al final de la búsqueda, así que si Windows tiene las propias se usan esas."""
+    env = dict(os.environ)
+    bundle = getattr(sys, "_MEIPASS", "")
+    if bundle:
+        env["PATH"] = os.pathsep.join([env.get("PATH", ""), str(Path(bundle) / "PySide6"), bundle])
+    return env
 
 
 _job = None  # trabajo de Windows al que pertenecen los llama-server: muere con este proceso
@@ -97,6 +108,10 @@ class ManagedServer:
     def model_name(self) -> str:
         return Path(self.model).stem
 
+    @property
+    def alive(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
     def same_config(self, exe: str, model: str, port: int, gpu_layers: int, ctx: int) -> bool:
         mine = (self.exe, self.model, self.requested_port, self.gpu_layers, self.ctx)
         return mine == (exe, model, port, gpu_layers, ctx)
@@ -119,7 +134,7 @@ class ManagedServer:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         log = self.log_path.open("w", encoding="utf-8", errors="replace")
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        self._proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
+        self._proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, creationflags=flags, env=server_env())
         log.close()
         try:
             _tie_to_this_process(self._proc)

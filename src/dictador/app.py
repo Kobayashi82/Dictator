@@ -1,15 +1,17 @@
-"""Arranque: `uv run dictado [archivo.dictado] [--fake-asr] [--fake-llm]`."""
+"""Arranque: `uv run dictador [documento] [--fake-asr] [--fake-llm]`."""
 
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
+import threading
 from pathlib import Path
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="dictador", description="Dictador: dictado por voz a un documento, en local.")
-    parser.add_argument("archivo", nargs="?", help="documento .dictador que abrir")
+    parser.add_argument("archivo", nargs="?", help="documento que abrir (.txt, o un .dictador de antes)")
     parser.add_argument("--fake-asr", action="store_true", help="frases de ejemplo en lugar del micrófono y Parakeet")
     parser.add_argument("--fake-llm", action="store_true", help="corrector simulado en lugar del LLM")
     parser.add_argument(
@@ -66,6 +68,33 @@ def transcribe_file(wav: str) -> int:
     return code
 
 
+def start_log() -> None:
+    """Los avisos y los fallos, a %LOCALAPPDATA%\\Dictador\\dictador.log (nunca lo que se dicta)."""
+    from logging.handlers import RotatingFileHandler
+
+    from dictador.config import localdata_dir
+
+    try:
+        folder = localdata_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(folder / "dictador.log", maxBytes=500_000, backupCount=1, encoding="utf-8",
+                                      delay=True)
+    except OSError:
+        return
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.basicConfig(level=logging.WARNING, handlers=[handler])
+    logging.getLogger("dictador").setLevel(logging.INFO)
+    show = sys.excepthook
+
+    def failed(kind, error, trace) -> None:
+        logging.getLogger("dictador").critical("Error sin capturar", exc_info=(kind, error, trace))
+        if sys.stderr is not None:
+            show(kind, error, trace)
+
+    sys.excepthook = failed
+    threading.excepthook = lambda a: failed(a.exc_type, a.exc_value, a.exc_traceback)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     from dictador.config import migrate_old_folders
@@ -73,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     migrate_old_folders()
     if args.transcribe:
         return transcribe_file(args.transcribe)
+    start_log()
 
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QIcon
@@ -85,6 +115,15 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "ui" / "assets" / "dictador.png")))
+
+    from dictador.single import SingleInstance, hand_over
+
+    file = str(Path(args.archivo).absolute()) if args.archivo else ""
+    instance = None
+    if not (args.fake_asr or args.fake_llm):  # las de prueba no molestan a la de verdad
+        if hand_over(file):
+            return 0
+        instance = SingleInstance(app)
     settings = Settings.load()
     # El idioma, antes de importar la interfaz: algunos textos se leen al importar.
     set_language(settings.language)
@@ -105,10 +144,13 @@ def main(argv: list[str] | None = None) -> int:
     apply_theme(settings.theme)
 
     window = MainWindow(settings, fake_asr=args.fake_asr, fake_llm=args.fake_llm)
+    if instance is not None:
+        instance.opened.connect(window.activate)
+        window.closed.connect(instance.close)
     window.show()
     window.offer_recovery()
-    if args.archivo:
-        window.open_path(Path(args.archivo))
+    if file:
+        window.open_file(Path(file))
 
     from dictador.engine import models_present
 

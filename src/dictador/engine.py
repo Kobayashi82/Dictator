@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -17,10 +18,13 @@ from dictador.audio.vad import FRAME_MS, SAMPLE_RATE, Segmenter, Sentence
 from dictador.config import Settings, localdata_dir
 from dictador.i18n import tr
 
+log = logging.getLogger(__name__)
+
 _BREAK = object()  # marcador de párrafo en la cola del ASR
 _STOP = object()
 
 PARTIAL_EVERY_S = 0.4  # cada cuánto se re-transcribe la frase en curso para mostrarla en vivo
+SILENT_MIC_S = 4.0  # sin que el micrófono mande nada (ni silencio) en este tiempo: se ha desconectado
 PARTIAL_MIN_S = 0.35  # audio mínimo para intentar una transcripción en vivo
 
 
@@ -89,7 +93,7 @@ class DictationEngine(QObject):
         self._asr_queue: queue.Queue = queue.Queue()
         self._asr_thread: threading.Thread | None = None
         self._capture_thread: threading.Thread | None = None
-        self._running = threading.Event()
+        self._running = threading.Event()  # uno por dictado: al parar y volver a empezar, el de antes aún está acabando
         self._break_requested = threading.Event()
         self._pending = 0
         self._pending_lock = threading.Lock()
@@ -129,6 +133,12 @@ class DictationEngine(QObject):
     def running(self) -> bool:
         return self._running.is_set()
 
+    @property
+    def busy(self) -> bool:
+        """Dictando o, ya parado, transcribiendo lo último que se dijo."""
+        capture = self._capture_thread
+        return (capture is not None and capture.is_alive()) or self._asr_queue.unfinished_tasks > 0
+
     def set_mode(self, mode: str) -> None:
         """Las pausas cambian con el modo (verso/estrofa en poesía). Se aplica en caliente."""
         self._pauses = pauses_for(self.settings, mode)
@@ -136,12 +146,14 @@ class DictationEngine(QObject):
     def start(self) -> None:
         if self._running.is_set():
             return
+        self._running = threading.Event()
         self._running.set()
+        self._break_requested.clear()
         if self._asr_thread is None or not self._asr_thread.is_alive():
             self._asr_thread = threading.Thread(target=self._asr_loop, daemon=True, name="asr")
             self._asr_thread.start()
         target = self._fake_loop if self.fake_asr else self._capture_loop
-        self._capture_thread = threading.Thread(target=target, daemon=True, name="captura")
+        self._capture_thread = threading.Thread(target=target, args=(self._running,), daemon=True, name="captura")
         self._capture_thread.start()
 
     def stop(self) -> None:
@@ -189,7 +201,15 @@ class DictationEngine(QObject):
         self._asr_queue.put(_Partial(self._seq, audio))
         return now
 
-    def _capture_loop(self) -> None:
+    def _ended(self, running: threading.Event) -> None:
+        """Avisa de que se ha parado, salvo que ya se esté dictando otra vez."""
+        running.clear()
+        if self._running is running:
+            self.level.emit(0.0)
+            self.speaking.emit(False)
+            self.state.emit("parado")
+
+    def _capture_loop(self, running: threading.Event) -> None:
         from dictador.audio.capture import AudioCapture
         from dictador.audio.vad import SileroVad
 
@@ -207,23 +227,30 @@ class DictationEngine(QObject):
             if s.save_session_audio:
                 recorder = _SessionRecorder()
         except Exception as e:  # noqa: BLE001
-            self._running.clear()
+            log.exception("No se puede empezar a dictar")
+            running.clear()
             if capture is not None:
                 capture.stop()
             self.error.emit(tr("No se puede empezar a dictar: {error}", error=e))
-            self.state.emit("parado")
+            self._ended(running)
             return
 
-        self.state.emit("escuchando")
+        if self._running is running:
+            self.state.emit("escuchando")
+        last_audio = time.monotonic()
         last_level = 0.0
         last_partial = 0.0
         was_speaking = False
         try:
-            while self._running.is_set():
+            while running.is_set():
                 if self._pauses != pauses:
                     pauses = self._pauses
                     seg.configure(*pauses)
                 frames = capture.read(timeout=0.1)
+                if frames:
+                    last_audio = time.monotonic()
+                elif time.monotonic() - last_audio > SILENT_MIC_S:
+                    raise RuntimeError(tr("El micrófono ha dejado de funcionar."))
                 for frame in frames:
                     prob = vad(frame)
                     events = seg.feed(frame, prob)
@@ -249,8 +276,15 @@ class DictationEngine(QObject):
                         self._enqueue(event.audio)
                     seg.mark_paragraph_closed()
                     self._enqueue(_BREAK)
+        except Exception as e:  # noqa: BLE001 - lo dicho hasta aquí se transcribe igual
+            log.exception("El dictado se ha parado")
+            running.clear()
+            self.error.emit(str(e))
         finally:
-            capture.stop()
+            try:
+                capture.stop()
+            except Exception:  # noqa: BLE001
+                log.exception("Al cerrar el micrófono")
             for event in seg.flush():
                 if isinstance(event, Sentence):
                     self._enqueue(event.audio)
@@ -259,17 +293,15 @@ class DictationEngine(QObject):
             if recorder is not None:
                 recorder.close()
                 self.recording_saved.emit(str(recorder.wav_path))
-            self.level.emit(0.0)
-            self.speaking.emit(False)
-            self.state.emit("parado")
+            self._ended(running)
 
-    def _fake_loop(self) -> None:
+    def _fake_loop(self, running: threading.Event) -> None:
         """--fake-asr: una frase cada ~1,5 s (que aparece palabra a palabra) y un párrafo cada cuatro."""
         self.state.emit("escuchando")
         asr = self.ensure_asr()
         count = 0
         t0 = time.monotonic()
-        while self._running.is_set():
+        while running.is_set():
             time.sleep(0.05)
             phase = (time.monotonic() - t0) % 1.5
             self.level.emit(0.5 + 0.4 * np.sin(phase * 9) if phase < 1.0 else 0.02)
@@ -285,39 +317,45 @@ class DictationEngine(QObject):
                 if count % 4 == 0:
                     self._enqueue(_BREAK)
         self._enqueue(_BREAK)  # como con el micrófono: parar cierra el párrafo
-        self.level.emit(0.0)
-        self.state.emit("parado")
+        self._ended(running)
 
     def _asr_loop(self) -> None:
         while True:
             item = self._asr_queue.get()
-            if item is _STOP:
-                return
-            if isinstance(item, _Partial):
-                try:
-                    if item.seq == self._seq:
-                        text = self.ensure_asr().transcribe(item.audio)
-                        if item.seq == self._seq:  # sin frase cerrada mientras tanto
-                            self.partial.emit(text)
-                except Exception:  # noqa: BLE001
-                    pass  # lo en vivo es solo una vista previa
-                finally:
-                    self._partial_busy.clear()
-                continue
-            if item is _BREAK:
-                self.partial.emit("")
-                self.paragraph_break.emit()
-                continue
             try:
-                text = self.ensure_asr().transcribe(item)
-            except Exception as e:  # noqa: BLE001
-                self.error.emit(tr("Error al transcribir: {error}", error=e))
-                text = ""
+                if item is _STOP:
+                    return
+                self._transcribe(item)
             finally:
-                self._count_pending(-1)
+                self._asr_queue.task_done()
+
+    def _transcribe(self, item) -> None:
+        if isinstance(item, _Partial):
+            try:
+                if item.seq == self._seq:
+                    text = self.ensure_asr().transcribe(item.audio)
+                    if item.seq == self._seq:  # sin frase cerrada mientras tanto
+                        self.partial.emit(text)
+            except Exception:  # noqa: BLE001
+                pass  # lo en vivo es solo una vista previa
+            finally:
+                self._partial_busy.clear()
+            return
+        if item is _BREAK:
             self.partial.emit("")
-            if text:
-                self.sentence.emit(text)
+            self.paragraph_break.emit()
+            return
+        try:
+            text = self.ensure_asr().transcribe(item)
+        except Exception as e:  # noqa: BLE001
+            log.exception("Al transcribir")
+            self.error.emit(tr("Error al transcribir: {error}", error=e))
+            text = ""
+        finally:
+            self._count_pending(-1)
+        self.partial.emit("")
+        if text:
+            self.sentence.emit(text)
 
 
 def models_present(models_dir: Path) -> bool:

@@ -1,17 +1,16 @@
-"""Asistente de descarga de modelos (primer arranque y Herramientas › Modelos)."""
+"""Descarga de modelos fuera del asistente (Ajustes › Corrector)."""
 
 from __future__ import annotations
 
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
@@ -41,7 +40,9 @@ class _Worker(QObject):
 
 
 class ModelsDialog(QDialog):
-    def __init__(self, models_dir: Path, parent=None, first_run: bool = False, include_llm: bool = False):
+    def __init__(self, models_dir: Path, parent=None, first_run: bool = False, include_llm: bool = False,
+                 start: bool = False):
+        """`start`: empieza a descargar al abrirse, sin esperar a que se pulse el botón."""
         super().__init__(parent)
         self.models_dir = Path(models_dir)
         self.setWindowTitle(tr("Bienvenida a Dictador") if first_run else tr("Modelos"))
@@ -85,6 +86,7 @@ class ModelsDialog(QDialog):
         self.bar.setRange(0, 1000)
         self.bar.setValue(0)
         self.status = QLabel("")
+        self.status.setWordWrap(True)
         layout.addWidget(self.bar)
         layout.addWidget(self.status)
 
@@ -105,6 +107,8 @@ class ModelsDialog(QDialog):
         self._refresh_button()
         for box, _ in self._checks:
             box.toggled.connect(self._refresh_button)
+        if start:
+            QTimer.singleShot(0, self.start)
 
     def _selected(self) -> list[ModelPack]:
         return [pack for box, pack in self._checks if box.isChecked() and box.isEnabled()]
@@ -132,7 +136,7 @@ class ModelsDialog(QDialog):
             except DownloadCancelled:
                 worker.finished.emit(CANCELLED)
             except Exception as e:  # noqa: BLE001
-                worker.finished.emit(tr("No se pudo descargar: {error}", error=e))
+                worker.finished.emit(tr("No se pudo descargar: {error}", error=str(e) or type(e).__name__))
             else:
                 worker.finished.emit("")
 
@@ -151,8 +155,6 @@ class ModelsDialog(QDialog):
             for box, pack in self._checks:
                 box.setEnabled(not pack_present(self.models_dir, pack))
             self._refresh_button()
-            if error != CANCELLED:
-                QMessageBox.warning(self, tr("Modelos"), error)
             return
         self.bar.setValue(1000)
         self.status.setText(tr("Modelos listos."))

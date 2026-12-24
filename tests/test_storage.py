@@ -95,19 +95,61 @@ def test_import_text_and_markdown(tmp_path):
     assert [p.style for p in ps] == ["title", "normal", "normal"]
     assert ps[0].text == "Título"
     assert ps[2].text == "Segundo\ncon salto."
-    assert all(p.user_edited and p.status == "edited" for p in ps)
+    assert all(p.user_edited and p.status == "closed" for p in ps)
 
     txt = tmp_path / "b.txt"
     txt.write_bytes("Uno.\r\n\r\nDós.\r\n".encode("cp1252"))
     assert [p.text for p in storage.import_text(txt)] == ["Uno.", "Dós."]
 
 
+def test_text_document_roundtrip(tmp_path):
+    path = tmp_path / "doc.txt"
+    storage.save_text(path, sample())
+    assert path.read_bytes().startswith("El viejo y el mar\r\n\r\nEra un viejo".encode())
+    loaded, mode, glossary = storage.open_document(path, "poesia")
+    assert (mode, glossary) == ("poesia", [])
+    assert [p.text for p in loaded] == [p.text for p in sample()]
+    before = path.read_bytes()
+    storage.save_text(path, loaded)
+    assert path.read_bytes() == before
+
+
+def test_text_from_other_programs(tmp_path):
+    path = tmp_path / "a.txt"
+    for data in ("\ufeffAño\r\n  sangrado".encode("utf-16-le"), "Año\r\n  sangrado".encode("cp1252"),
+                 "\ufeffAño\n  sangrado".encode()):
+        path.write_bytes(data)
+        assert storage.export_text(storage.import_text(path)) == "Año\n  sangrado\n"
+    path.write_bytes(b"")
+    assert storage.import_text(path) == []
+    path.write_bytes(b"PK\x03\x04\x00\x00\x00")  # un .docx con el nombre cambiado
+    with pytest.raises(storage.StorageError):
+        storage.import_text(path)
+    with pytest.raises(storage.StorageError):
+        storage.open_document(tmp_path / "no-existe.txt", "prosa")
+
+
+def test_failed_save_keeps_the_previous_document(tmp_path, monkeypatch):
+    path = tmp_path / "doc.txt"
+    storage.save_text(path, [Paragraph(raw="Lo de antes.", status="closed")])
+
+    def fail(_a, _b):
+        raise PermissionError("en uso")
+
+    monkeypatch.setattr(storage.os, "replace", fail)
+    with pytest.raises(OSError):
+        storage.save_text(path, [Paragraph(raw="Lo nuevo.", status="closed")])
+    assert path.read_text("utf-8") == "Lo de antes.\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["doc.txt"]
+
+
 def test_old_dictado_files_still_open(tmp_path):
     path = tmp_path / "viejo.dictado"
     path.write_text(json.dumps({"format": "dictado", "version": 1, "mode": "prosa", "paragraphs": [{"raw": "Hola."}]}),
                     encoding="utf-8")
-    paragraphs, mode, _ = storage.load(path)
-    assert [p.text for p in paragraphs] == ["Hola."]
+    paragraphs, mode, _ = storage.open_document(path, "poesia")
+    assert [p.text for p in paragraphs] == ["Hola."] and mode == "prosa"
+    assert not storage.saves_in_place(path) and storage.saves_in_place(tmp_path / "nuevo.txt")
 
 
 def test_old_folders_are_migrated(tmp_path, monkeypatch):

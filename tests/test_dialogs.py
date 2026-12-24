@@ -102,7 +102,7 @@ def test_settings_custom_prompt_edit_and_restore(app):
     from dictador.llm.prompts import PRESETS
     from dictador.ui.settings import SettingsDialog
 
-    original = Settings(custom_prompts={"es/poesia": "Corrige solo las tildes.", "en/prosa": "Fix only commas."})
+    original = Settings(managed_enabled=True, custom_prompts={"es/poesia": "Corrige solo las tildes.", "en/prosa": "Fix only commas."})
     dialog = SettingsDialog(original)
     assert dialog.result_settings() == original
     assert dialog.prompt.toPlainText() == PRESETS["prosa"] and not dialog.prompt_reset.isEnabled()
@@ -113,6 +113,23 @@ def test_settings_custom_prompt_edit_and_restore(app):
     assert dialog.prompt.toPlainText() == PRESETS["poesia"]
     assert dialog.result_settings().custom_prompts == {"es/prosa": "Corrige como un profesor de lengua.",
                                                        "en/prosa": "Fix only commas."}
+
+
+def test_settings_corrector_can_be_turned_off(app, tmp_path):
+    from dictador.ui.settings import SettingsDialog
+
+    dialog = SettingsDialog(Settings(models_dir=str(tmp_path)))
+    assert dialog.corrector.isChecked() and not dialog.corrector_options.isHidden()
+    dialog.corrector.setChecked(False)
+    assert dialog.corrector_options.isHidden()
+    off = dialog.result_settings()
+    assert not off.corrector_enabled
+    # Volver a activarlo sin haber pasado por el asistente deja listo el corrector integrado.
+    dialog = SettingsDialog(off)
+    assert dialog.corrector_options.isHidden()
+    dialog.corrector.setChecked(True)
+    on = dialog.result_settings()
+    assert on.corrector_enabled and on.managed_enabled
 
 
 def test_settings_dictate_key(app):

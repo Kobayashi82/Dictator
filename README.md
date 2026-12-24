@@ -4,8 +4,8 @@
 
 **Dicta por voz a un documento, sin conexión.**
 
-Parakeet transcribe frase a frase en tu propio PC y un LLM pequeño corrige cada párrafo<br>
-mientras sigues hablando. Una hoja blanca, letra grande y un botón para hablar.
+Parakeet transcribe frase a frase en tu propio PC y, si quieres, un LLM pequeño corrige cada<br>
+párrafo mientras sigues hablando. Una hoja blanca, letra grande y un botón para hablar.
 
 **Español** · [English](README.en.md)
 
@@ -20,15 +20,16 @@ Todo pasa en el propio equipo (solo hace falta conexión para descargar los mode
 Descarga **`Instalar Dictador.exe`** (~85 MB) de la [última versión](https://gitea.kobayashi82.net/Kobayashi82/Dictator/releases/latest).
 
 Instala para el usuario sin pedir permisos de administrador, pone el icono en el escritorio y en el menú Inicio y
-hace que los documentos `.dictador` se abran con doble clic. Al abrir el programa por primera vez, un **asistente**
-con letra grande:
+aparece en «Abrir con» de los `.txt`. Al abrir el programa por primera vez, un **asistente** con letra grande:
 
 1. da la bienvenida;
-2. descarga lo necesario (voz y corrector, ~2 GB) con una sola barra de progreso;
-3. prueba el micrófono;
-4. explica el uso en tres pasos.
+2. pregunta si se quiere el **corrector** (si no, no se descarga);
+3. descarga lo necesario con una sola barra de progreso: ~2 GB con el corrector, ~0,7 GB sin él;
+4. prueba el micrófono;
+5. explica el uso en tres pasos.
 
-La explicación se puede volver a ver en **Más › Ayuda** (o `F1`).
+Si la conexión se corta, la descarga sigue por donde iba. La explicación se puede volver a ver en **Más › Ayuda**
+(o `F1`).
 
 ## Cómo funciona
 
@@ -44,20 +45,23 @@ Micrófono → Silero VAD → frases (pausa corta) → Parakeet → editor
 - **Pausa corta** (0,8 s): cierra la frase.
 - **Pausa larga** (2,5 s), «punto y aparte», `Ctrl+Intro` o parar: cierra el párrafo y lo manda al corrector.
 - **Poesía:** pausas propias, más cortas: 0,35 s cierra el verso (cada uno en su línea) y 1,3 s la estrofa.
-- Cada párrafo guarda el **texto original y el corregido**. Con **Más › Marcar lo que se ha corregido**, una marca
+- Cada párrafo conserva el **texto original y el corregido** mientras el documento está abierto. Con **Más › Marcar lo que se ha corregido**, una marca
   en el margen indica su estado (azul = corrigiendo, verde = corregido, naranja = corrección descartada, morado =
   editado a mano); con un clic en ella (o con el botón derecho) se ven los cambios, se vuelve al original o se
   corrige otra vez. Si editas un párrafo a mano, el corrector ya no lo toca.
 - **Modos:** Texto, Poesía, Lista y Sin corregir.
 - **Órdenes de voz:** «punto y aparte», «nuevo párrafo», «nueva estrofa», «borra la última frase», «título …». En
   inglés: "new paragraph", "new stanza", "delete last sentence" / "scratch that", "title …".
-- **Nombres y palabras especiales** (glosario), generales y por documento, para nombres propios y vocabulario raro.
-- Tema claro y oscuro; por defecto, el de Windows.
+- **Nombres y palabras especiales** (glosario), para que el corrector respete los nombres propios y el vocabulario
+  raro.
+- Tema claro y oscuro; por defecto, el de Windows. La ventana recuerda su tamaño y su sitio.
 
 ## El corrector
 
-En **Más › Ajustes › Corrector** se descarga (~1,3 GB) y se elige dónde trabaja: **Procesador** o **Tarjeta
-gráfica** (Vulkan). Es Qwen3.5 2B con llama-server; Dictador arranca y para el servidor solo. Medido en un Ryzen 7
+Es opcional: se activa o se apaga en **Más › Ajustes › Corrector**. Apagado, se escribe lo que se oye y no se carga
+nada en memoria. Allí mismo se descarga (~1,3 GB) y se elige dónde trabaja: **Procesador** o **Tarjeta
+gráfica** (Vulkan). Es Qwen3.5 2B con llama-server; Dictador arranca y para el servidor solo, y lo vuelve a abrir si se
+cierra por un fallo. Medido en un Ryzen 7
 7800X3D: un párrafo de 63 palabras en ~2 s en el procesador.
 
 También puede usar un **servidor externo**: cualquier endpoint compatible con OpenAI, en el mismo equipo o en otro
@@ -88,14 +92,18 @@ y el párrafo se queda con el texto de Parakeet; se puede reintentar después de
 
 ## Archivos
 
-- Documento `.dictador` (JSON): todos los párrafos con original, corrección y estado. Al reabrirlo, el dictado sigue
-  al final.
+- Los documentos son **`.txt`** normales (UTF-8, un párrafo por bloque), que se abren en cualquier programa. Al
+  reabrirlos, el dictado sigue al final. Si se guarda antes de que termine la corrección, el archivo se actualiza solo
+  al llegar.
+- Los `.dictador` de la versión 1.1 y anteriores se siguen abriendo; al guardarlos, pasan a un `.txt` nuevo y el
+  original se queda como estaba.
 - **Transcribir archivos** (`Ctrl+T` o **Más › Transcribir archivos de audio**): elige uno o varios audios o vídeos
   (`.wav`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.flac`, `.mp4`…) y los escribe en un documento nuevo, con el modo elegido
   y el corrector. Si son varios, cada uno empieza con su nombre como título. «Parar» lo detiene y deja lo ya escrito.
-- Guardar como Word (`Ctrl+E`), exportar a `.md` y `.txt`; importar `.txt` y `.md`.
+- Guardar como Word (`Ctrl+E`), exportar a `.md`; abrir también `.md`.
 - Copia de recuperación cada 60 s.
-- Modelos en `%LOCALAPPDATA%\Dictador\models`; ajustes en `%APPDATA%\Dictador\config.json`.
+- Modelos en `%LOCALAPPDATA%\Dictador\models`, avisos y fallos en `%LOCALAPPDATA%\Dictador\dictador.log` (nunca lo
+  que se dicta); ajustes en `%APPDATA%\Dictador\config.json`.
 
 ## Atajos
 

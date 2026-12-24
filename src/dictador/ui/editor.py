@@ -140,13 +140,25 @@ class DictationEditor(QTextEdit):
         """Un destello verde suave sobre el párrafo que acaba de corregirse, que se desvanece solo."""
         if self._block_of(pid) is None:
             return
-        self._flash_pid = pid
         self._flash.stop()
+        self._flash_pid = pid
         self._flash.start()
+
+    def _drop_lost_flash(self) -> None:
+        """Si el párrafo del destello ya no está (otro documento, borrado), se quita antes de pintar: Qt se cae al
+        pintar una selección a todo lo ancho en un bloque vacío."""
+        if not self._flash_pid:
+            return
+        block = self._block_of(self._flash_pid)
+        if block is None or block.length() <= 1:
+            self._flash_pid = ""
+            self._flash.stop()
+            self.setExtraSelections([])
 
     def _paint_flash(self, value) -> None:
         block = self._block_of(self._flash_pid)
-        if block is None or float(value) <= 0.01:
+        if block is None or block.length() <= 1 or float(value) <= 0.01:
+            self._flash_pid = ""
             self.setExtraSelections([])
             return
         sel = QTextEdit.ExtraSelection()
@@ -482,6 +494,7 @@ class DictationEditor(QTextEdit):
     # -- marcas de estado en el margen ----------------------------------------------------------------------------
 
     def paintEvent(self, event) -> None:
+        self._drop_lost_flash()
         super().paintEvent(event)
         if not self.show_marks:
             return

@@ -254,6 +254,17 @@ class SegmentedControl(QWidget):
     def current(self) -> str:
         return self._options[self._index][0]
 
+    def set_options(self, options: list[tuple[str, str, str]], key: str) -> None:
+        """Cambia las opciones y deja elegida `key` (o la primera, si ya no está)."""
+        self._anim.stop()
+        self._options = options
+        self._hover = -1
+        self._index = next((i for i, o in enumerate(options) if o[0] == key), 0)
+        self._x = self._lefts()[self._index]
+        self.setToolTip(options[self._index][2])
+        self.updateGeometry()
+        self.update()
+
     def set_current(self, key: str, animate: bool = True) -> None:
         index = next((i for i, o in enumerate(self._options) if o[0] == key), 0)
         if index == self._index and self._x:
@@ -610,6 +621,51 @@ class Switch(QAbstractButton):
         p.end()
 
 
+class ChoiceCard(QAbstractButton):
+    """Una opción grande, con su explicación debajo. Las que comparten padre se excluyen entre sí."""
+
+    def __init__(self, text: str, hint: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._hint = hint
+        self.setText(text)
+        self.setAccessibleName(text)
+        self.setAccessibleDescription(hint)
+        self.setCheckable(True)
+        self.setAutoExclusive(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setFixedSize(640, 104)
+
+    def hint(self) -> str:
+        return self._hint
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        on = self.isChecked()
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setPen(QPen(style.ACCENT if on or self.hasFocus() else style.BORDER, 2 if on else 1))
+        p.setBrush(style.ACCENT_SOFT if on else style.HOVER if self.underMouse() else style.SURFACE)
+        p.drawRoundedRect(r, 10, 10)
+        circle = QRectF(24, r.center().y() - 12, 24, 24)
+        p.setPen(QPen(style.ACCENT if on else style.TEXT_FAINT, 2))
+        p.setBrush(style.SURFACE)
+        p.drawEllipse(circle)
+        if on:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(style.ACCENT)
+            p.drawEllipse(circle.adjusted(6, 6, -6, -6))
+        left, width = 70, r.width() - 92
+        p.setPen(style.TEXT)
+        p.setFont(style.ui_font(16, QFont.Weight.DemiBold))
+        p.drawText(QRectF(left, 14, width, 28), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
+        p.setPen(style.TEXT_SOFT)
+        p.setFont(style.ui_font(12.5))
+        p.drawText(QRectF(left, 44, width, r.height() - 50),
+                   int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap), self._hint)
+        p.end()
+
+
 class Combo(QComboBox):
     """Desplegable con la misma letra que el resto: la lista también sigue la hoja de estilo."""
 
@@ -760,6 +816,12 @@ class MenuPanel(QWidget):
 
 
 # -- diálogo con letra grande -----------------------------------------------------------------------------------------
+
+
+def fit(widget: QWidget, width: int, height: int) -> QSize:
+    """El tamaño pedido, sin salirse de la pantalla (portátiles pequeños o con la letra de Windows ampliada)."""
+    screen = widget.screen().availableGeometry()
+    return QSize(min(width, screen.width() - 24), min(height, screen.height() - 56))
 
 
 class FriendlyDialog(QDialog):

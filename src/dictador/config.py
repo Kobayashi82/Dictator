@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import shutil
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 APP_NAME = "Dictador"
 _OLD_NAME = "Dictado"  # nombre de las primeras versiones
@@ -41,6 +45,14 @@ def migrate_old_folders() -> None:
                 pass
 
 
+def _same_kind(value, default) -> bool:
+    if isinstance(default, bool) or isinstance(value, bool):
+        return isinstance(value, bool) and isinstance(default, bool)
+    if isinstance(default, (int, float)):
+        return isinstance(value, (int, float))
+    return isinstance(value, type(default))
+
+
 MODES = ("prosa", "poesia", "notas", "ninguno")
 
 
@@ -59,6 +71,7 @@ class Settings:
     voice_commands: bool = True
     dictate_key: str = "F9"  # tecla para empezar y parar de hablar (mantenida, para al soltarla)
     recent_files: list[str] = field(default_factory=list)
+    window_geometry: str = ""  # tamaño y posición de la ventana al cerrarla (los de Qt, en base64)
 
     # Segmentación
     short_pause_ms: int = 800
@@ -71,6 +84,7 @@ class Settings:
     save_session_audio: bool = False  # diagnóstico
 
     # LLM
+    corrector_enabled: bool = True  # apagado: se escribe lo que se oye, y no hace falta descargar el corrector
     llm_base_url: str = "http://localhost:8080/v1"
     llm_model: str = ""
     llm_api_key: str = ""
@@ -107,17 +121,26 @@ class Settings:
         path = path or cls.path()
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            if not isinstance(data, dict):
+                raise ValueError("no es un objeto")
+        except FileNotFoundError:
+            return cls()
+        except (OSError, ValueError) as e:
+            log.error("No se han podido leer los ajustes: %s", e)
+            try:  # al cerrar se guardan los de serie encima: los que había (glosario, instrucciones…) se conservan aparte
+                shutil.copyfile(path, path.with_suffix(".damaged.json"))
+            except OSError:
+                pass
             return cls()
         known = {f.name for f in fields(cls)}
-        settings = cls(**{k: v for k, v in data.items() if k in known})
+        default = cls()
+        # Un valor de otro tipo (config.json editado a mano) se queda en el de serie.
+        settings = cls(**{k: v for k, v in data.items() if k in known and _same_kind(v, getattr(default, k))})
         old = str(localdata_dir().with_name(_OLD_NAME))
         if settings.models_dir.startswith(old):
             settings.models_dir = str(localdata_dir()) + settings.models_dir[len(old) :]
         if settings.mode not in MODES:
             settings.mode = "prosa"
-        if not isinstance(settings.custom_prompts, dict):
-            settings.custom_prompts = {}
         # Las primeras versiones guardaban solo el modo: eran instrucciones en español.
         settings.custom_prompts = {(k if "/" in k else f"es/{k}"): v for k, v in settings.custom_prompts.items()}
         return settings

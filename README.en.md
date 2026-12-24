@@ -4,8 +4,8 @@
 
 **Dictate into a document by voice, offline.**
 
-Parakeet transcribes sentence by sentence on your own PC and a small LLM corrects each paragraph<br>
-while you keep talking. A white page, large text and one button to talk.
+Parakeet transcribes sentence by sentence on your own PC and, if you want, a small LLM corrects<br>
+each paragraph while you keep talking. A white page, large text and one button to talk.
 
 [Español](README.md) · **English**
 
@@ -20,15 +20,16 @@ Everything happens on your own computer (it only needs a connection to download 
 Download **`Instalar Dictador.exe`** (~85 MB) from the [latest release](https://gitea.kobayashi82.net/Kobayashi82/Dictator/releases/latest).
 
 It installs for the current user without asking for administrator rights, adds icons to the desktop and Start
-menu, and makes `.dictador` documents open with a double click. The first time the app opens, a **wizard** with
-large text:
+menu, and shows up in "Open with" for `.txt` files. The first time the app opens, a **wizard** with large text:
 
 1. says hello;
-2. downloads what it needs (voice and corrector, ~2 GB) with a single progress bar;
-3. tests the microphone;
-4. explains how to use it in three steps.
+2. asks whether you want the **corrector** (if not, it isn't downloaded);
+3. downloads what it needs with a single progress bar: ~2 GB with the corrector, ~0.7 GB without it;
+4. tests the microphone;
+5. explains how to use it in three steps.
 
-The explanation can be shown again with **More › Help** (or `F1`).
+If the connection drops, the download continues where it left off. The explanation can be shown again with
+**More › Help** (or `F1`).
 
 ## How it works
 
@@ -45,20 +46,22 @@ Microphone → Silero VAD → sentences (short pause) → Parakeet → editor
 - **Long pause** (2.5 s), "new paragraph", `Ctrl+Enter` or stopping: closes the paragraph and sends it to the
   corrector.
 - **Poetry:** its own, shorter pauses: 0.35 s closes the line (each on its own line) and 1.3 s the stanza.
-- Each paragraph keeps the **original and the corrected text**. With **More › Highlight what was corrected**, a
+- Each paragraph keeps the **original and the corrected text** while the document is open. With **More › Highlight what was corrected**, a
   mark in the margin shows its state (blue = correcting, green = corrected, orange = correction discarded, purple =
   edited by hand); click it (or right-click) to see the changes, revert to the original or correct it again. Once you edit a paragraph by hand, the corrector leaves it
   alone.
 - **Modes:** Text, Poetry, List and No correction.
 - **Voice commands:** "new paragraph", "new stanza", "delete last sentence" / "scratch that", "title …". In
   Spanish: «punto y aparte», «nuevo párrafo», «nueva estrofa», «borra la última frase», «título …».
-- **Special names and words** (glossary), general and per document, for proper names and unusual vocabulary.
-- Light and dark theme, following Windows by default.
+- **Special names and words** (glossary), so that the corrector respects proper names and unusual vocabulary.
+- Light and dark theme, following Windows by default. The window remembers its size and position.
 
 ## The corrector
 
-In **More › Settings › Corrector** you download it (~1.3 GB) and choose where it runs: **Processor** or **Graphics
-card** (Vulkan). It is Qwen3.5 2B with llama-server; Dictador starts and stops the server by itself. Measured on a
+It is optional: turn it on or off in **More › Settings › Corrector**. When off, what is heard is written as is and
+nothing is loaded into memory. There you also download it (~1.3 GB) and choose where it runs: **Processor** or **Graphics
+card** (Vulkan). It is Qwen3.5 2B with llama-server; Dictador starts and stops the server by itself, and opens
+it again if it crashes. Measured on a
 Ryzen 7 7800X3D: a 63-word paragraph in ~2 s on the processor.
 
 It can also use an **external server**: any OpenAI-compatible endpoint, on this computer or another one on the
@@ -89,15 +92,18 @@ paragraph keeps Parakeet's text; it can be retried later from **More**.
 
 ## Files
 
-- `.dictador` document (JSON): every paragraph with its original, correction and status. When reopened, dictation
-  continues at the end.
+- Documents are plain **`.txt`** files (UTF-8, one block per paragraph) that open in any program. When reopened,
+  dictation continues at the end. If you save before the correction finishes, the file is updated when it arrives.
+- `.dictador` documents from version 1.1 and earlier still open; saving them creates a new `.txt` and leaves the
+  original untouched.
 - **Transcribe files** (`Ctrl+T` or **More › Transcribe audio files**): choose one or more audio or video files
   (`.wav`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.flac`, `.mp4`…) and they are written into a new document, using the
   chosen mode and the corrector. With several, each one starts with its name as a title. "Stop" ends it and keeps
   what is already written.
-- Save as Word (`Ctrl+E`), export to `.md` and `.txt`; import `.txt` and `.md`.
+- Save as Word (`Ctrl+E`), export to `.md`; `.md` files can be opened too.
 - Recovery autosave every 60 s.
-- Models in `%LOCALAPPDATA%\Dictador\models`; settings in `%APPDATA%\Dictador\config.json`.
+- Models in `%LOCALAPPDATA%\Dictador\models`, warnings and failures in `%LOCALAPPDATA%\Dictador\dictador.log` (never
+  what you dictate); settings in `%APPDATA%\Dictador\config.json`.
 
 ## Shortcuts
 

@@ -253,3 +253,39 @@ def test_paragraph_stays_laid_out_after_status_change(ed):
     editor.highlight_changes = False
     editor.refresh_formats()
     assert lines() > 1
+
+
+def test_changing_document_during_the_flash(app, ed):
+    """Con el destello de «corregido» en marcha, abrir otro documento o borrar el párrafo cerraba el programa."""
+    import time
+
+    model, editor = ed
+    editor.resize(500, 400)
+    editor.show()
+
+    def pump(seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.005)
+
+    def lose_all():
+        model.load([])
+
+    def lose_one():
+        model.remove(p.id)
+
+    def erase():
+        editor.selectAll()
+        editor.textCursor().removeSelectedText()
+
+    for lose in (lose_all, lose_one, erase):
+        p = Paragraph(raw="hola", corrected="Hola.", status="corrected")
+        model.load([p] if lose is not lose_one else [Paragraph(raw="Uno.", status="closed"), p])
+        editor.flash(p.id)
+        pump(0.1)
+        assert editor.extraSelections()
+        lose()
+        pump(0.1)
+        assert not editor.extraSelections()
+    editor.hide()

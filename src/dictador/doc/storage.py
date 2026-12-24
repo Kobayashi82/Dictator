@@ -1,4 +1,8 @@
-"""Guardar y abrir documentos `.dictador` (y los antiguos `.dictado`), exportar e importar."""
+"""Guardar y abrir documentos (texto normal, `.txt`), exportarlos y leer los `.dictador` de antes.
+
+Hasta la 1.1 los documentos eran `.dictador`: JSON con lo que se oyó y lo que se corrigió de cada párrafo. Ese formato
+se sigue abriendo y es el de la copia de recuperación, que no debe perder nada.
+"""
 
 from __future__ import annotations
 
@@ -14,7 +18,8 @@ from dictador.i18n import tr
 FORMAT = "dictador"
 OLD_FORMATS = ("dictado",)  # versiones anteriores del programa, que se llamaba «Dictado»
 VERSION = 1
-EXTENSION = ".dictador"
+EXTENSION = ".txt"
+OLD_EXTENSIONS = (".dictador", ".dictado")  # se abren, pero se guardan como texto con otro nombre
 
 
 class StorageError(Exception):
@@ -24,11 +29,37 @@ class StorageError(Exception):
 def _atomic_write(path: Path, data: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(data, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        with tmp.open("w", encoding="utf-8") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())  # si se va la luz, que quede el de antes o el nuevo, no uno vacío
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
-# -- formato nativo ---------------------------------------------------------------------------------------------------
+# -- documentos -------------------------------------------------------------------------------------------------------
+
+
+def saves_in_place(path: str | Path) -> bool:
+    """Si «Guardar» puede escribir en ese mismo archivo: los que no son texto normal se guardan con otro nombre."""
+    return Path(path).suffix.lower() not in (*OLD_EXTENSIONS, ".md")
+
+
+def open_document(path: str | Path, mode: str) -> tuple[list[Paragraph], str, list[str]]:
+    """Devuelve (párrafos, modo, glosario del documento). El texto no guarda el modo: se queda el que había."""
+    if Path(path).suffix.lower() in OLD_EXTENSIONS:
+        return load(path)
+    return import_text(path, mode), mode, []
+
+
+def save_text(path: str | Path, paragraphs: list[Paragraph]) -> None:
+    _atomic_write(Path(path), export_text(paragraphs))
+
+
+# -- formato con todo (recuperación y documentos antiguos) ------------------------------------------------------------
 
 
 def to_json(paragraphs: list[Paragraph], mode: str, glossary: list[str], created: str | None = None) -> str:
@@ -76,7 +107,8 @@ def load(path: str | Path) -> tuple[list[Paragraph], str, list[str]]:
 
 
 def export_text(paragraphs: list[Paragraph]) -> str:
-    return "\n\n".join(p.text.strip() for p in paragraphs if p.text.strip()) + "\n"
+    blocks = [p.text.strip("\n").rstrip() for p in paragraphs if p.text.strip()]
+    return "\n\n".join(blocks) + "\n" if blocks else ""
 
 
 def export_markdown(paragraphs: list[Paragraph]) -> str:
@@ -143,15 +175,28 @@ def export(path: str | Path, paragraphs: list[Paragraph]) -> None:
 # -- importar ---------------------------------------------------------------------------------------------------------
 
 
-def import_text(path: str | Path, mode: str = "prosa") -> list[Paragraph]:
-    """Cada bloque separado por una línea en blanco entra como un párrafo editado a mano."""
+def read_text(path: str | Path) -> str:
+    """El contenido de un archivo de texto, lo haya guardado quien lo haya guardado (UTF-8, UTF-16 o el de Windows)."""
     try:
-        content = Path(path).read_text(encoding="utf-8-sig")
-    except UnicodeDecodeError:
-        content = Path(path).read_text(encoding="cp1252")
-    content = content.replace("\r\n", "\n").replace("\r", "\n")
+        data = Path(path).read_bytes()
+    except OSError as e:
+        raise StorageError(tr("No se puede leer el archivo: {error}", error=e)) from e
+    encodings = ("utf-16",) if data.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "cp1252")
+    for encoding in encodings:
+        try:
+            text = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if "\0" not in text:
+            return text.replace("\r\n", "\n").replace("\r", "\n")
+    raise StorageError(tr("Ese archivo no es de texto."))
+
+
+def import_text(path: str | Path, mode: str = "prosa") -> list[Paragraph]:
+    """Cada bloque separado por una línea en blanco entra como un párrafo. Es texto ya terminado: no se corrige solo."""
+    content = read_text(path)
     is_md = Path(path).suffix.lower() == ".md"
-    blocks = [b.strip("\n") for b in re.split(r"\n\s*\n", content) if b.strip()]
+    blocks = [b.strip("\n") for b in re.split(r"\n(?:[^\S\n]*\n)+", content) if b.strip()]
     paragraphs = []
     for block in blocks:
         style = "normal"
@@ -160,5 +205,5 @@ def import_text(path: str | Path, mode: str = "prosa") -> list[Paragraph]:
             style = "title"
         if is_md:
             block = re.sub(r" {2,}\n", "\n", block)
-        paragraphs.append(Paragraph(raw=block, status="edited", mode=mode, user_edited=True, style=style))
+        paragraphs.append(Paragraph(raw=block, status="closed", mode=mode, user_edited=True, style=style))
     return paragraphs

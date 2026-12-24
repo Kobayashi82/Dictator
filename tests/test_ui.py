@@ -97,6 +97,8 @@ def test_onboarding_walkthrough(app, window):
 
     wizard = Onboarding(window)
     assert wizard.forward.text() == "Empezar"
+    wizard.next()  # si se quiere el corrector: sí, de serie
+    assert wizard.current().yes.isChecked() and not wizard.current().no.isChecked()
     wizard.next()  # descarga: con --fake-asr no hay nada que bajar
     pump(app, 0.2)
     assert wizard.current().can_continue()
@@ -113,6 +115,114 @@ def test_onboarding_walkthrough(app, window):
     wizard.next()
     assert window.settings.onboarding_done
     assert window.settings.managed_enabled and window.settings.managed_device == "cpu"
+
+
+def test_onboarding_without_the_corrector(app, window):
+    from dictador.models.download import LLM_PACKS, VOICE_PACKS
+    from dictador.ui.onboarding import Onboarding
+
+    wizard = Onboarding(window)
+    wizard.next()
+    wizard.current().no.click()
+    assert not window.settings.corrector_enabled
+    assert wizard.download.packs() == list(VOICE_PACKS)
+    wizard.current().yes.click()
+    assert wizard.download.packs() == [*VOICE_PACKS, *LLM_PACKS]
+    wizard.current().no.click()
+    wizard.next()
+    pump(app, 0.2)
+    wizard.next()
+    wizard.next()
+    assert "se corrigen solas" not in wizard.current().last_step.text()
+    wizard.next()
+    wizard.next()
+    assert window.settings.onboarding_done
+    assert not window.settings.managed_enabled and not window.corrector.configured
+    assert [o[0] for o in window.mode_control._options] == ["prosa", "poesia"]
+    texts = window.more_menu().texts()
+    assert "Nombres y palabras especiales…" not in texts and "Ajustes" in texts
+    assert window._llm_text() == "Corrector: desactivado"
+
+
+@pytest.fixture
+def downloads(monkeypatch, window):
+    """El asistente con descargas de mentira: `have` son los paquetes que hay y `error`, los que fallan."""
+    import dictador.models.download as download
+
+    class Fake:
+        have, error, asked = set(), {}, []
+
+    def download_packs(packs, _folder, progress, cancel):
+        Fake.asked.append([p.key for p in packs])
+        for p in packs:
+            if p.key in Fake.error:
+                raise download.DownloadError(Fake.error[p.key])
+            Fake.have.add(p.key)
+            progress(1, 1, "")
+
+    Fake.have, Fake.error, Fake.asked = set(), {}, []
+    monkeypatch.setattr(download, "download_packs", download_packs)
+    monkeypatch.setattr(download, "pack_present", lambda _folder, p: p.key in Fake.have)
+    window.fake_asr = False
+    monkeypatch.setattr(window.engine, "preload", lambda: None)
+    yield Fake
+    window.fake_asr = True
+
+
+def test_wizard_can_finish_when_the_corrector_does_not_download(app, window, downloads):
+    from dictador.ui.onboarding import Onboarding
+
+    downloads.error["llama.cpp"] = "Se ha cortado la conexión con github.com."
+    window.settings.onboarding_done = False
+    wizard = Onboarding(window)
+    wizard.next()
+    wizard.next()
+    page = wizard.current()
+    pump(app, 0.3)
+    assert "github.com" in page.detail.text() and not page.can_continue()
+    assert not page.retry.isHidden() and not page.without.isHidden()
+    page.without.click()
+    pump(app, 0.1)
+    assert page.can_continue() and not window.settings.corrector_enabled
+    wizard.reject()  # cerrarlo con todo descargado no obliga a repetirlo
+    assert window.settings.onboarding_done
+
+
+def test_wizard_needs_the_voice(app, window, downloads):
+    from dictador.ui.onboarding import Onboarding
+
+    downloads.error["parakeet"] = "No queda sitio en el disco."
+    window.settings.onboarding_done = False
+    wizard = Onboarding(window)
+    wizard.next()
+    wizard.next()
+    page = wizard.current()
+    pump(app, 0.3)
+    assert page.detail.text() == "No queda sitio en el disco."
+    assert page.without.isHidden() and not page.retry.isHidden()
+    downloads.error.clear()
+    page.retry.click()
+    pump(app, 0.3)
+    assert page.can_continue() and window.settings.corrector_enabled
+    # Volver atrás y cambiar de idea vuelve a mirar qué falta.
+    wizard.previous()
+    wizard.current().no.click()
+    wizard.next()
+    pump(app, 0.2)
+    assert page.can_continue() and page.packs() == page._packs and len(page._packs) == 2
+    wizard.reject()
+
+
+def test_wizard_fits_in_a_small_screen(window, monkeypatch):
+    from PySide6.QtCore import QSize
+
+    import dictador.ui.onboarding as onboarding
+
+    monkeypatch.setattr(onboarding, "fit", lambda _w, w, h: QSize(w, min(h, 600)))
+    wizard = onboarding.Onboarding(window)
+    assert wizard.height() == 600
+    assert all(page.minimumSizeHint().height() <= 540 for page in wizard.pages), [
+        p.minimumSizeHint().height() for p in wizard.pages]
 
 
 def test_intro_only_has_two_pages(window):

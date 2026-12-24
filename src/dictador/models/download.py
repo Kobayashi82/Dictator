@@ -7,14 +7,17 @@ SHA-1 de blob de git para los pequeños. Si el hash no coincide, el archivo se b
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import threading
-import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from dictador.i18n import tr
+from dictador.models.fetch import DownloadCancelled, DownloadError, ensure_space, explain, extract, fetch, patiently
+
+log = logging.getLogger(__name__)
 
 HF = "https://huggingface.co"
 
@@ -123,14 +126,6 @@ def builtin_model(models_dir: Path) -> Path:
     return Path(models_dir) / QWEN_2B.folder / QWEN_2B.files[0].name
 
 
-class DownloadCancelled(Exception):
-    pass
-
-
-class IntegrityError(Exception):
-    pass
-
-
 def _hasher(f: ModelFile):
     if f.sha256:
         return hashlib.sha256()
@@ -166,24 +161,48 @@ def pack_present(models_dir: Path, pack: ModelPack) -> bool:
 Progress = Callable[[int, int, str], None]  # bytes hechos, bytes totales, texto
 
 
+# Una sola descarga a la vez: si se cierra el asistente y se vuelve a abrir, la segunda espera a que pare la primera
+# (las dos escribirían en el mismo archivo).
+_busy = threading.Lock()
+
+
 def download_packs(
     packs: tuple[ModelPack, ...] | list[ModelPack],
     models_dir: Path,
     progress: Progress | None = None,
     cancel: threading.Event | None = None,
 ) -> None:
-    """Descarga lo que falte de cada paquete. Los archivos ya presentes y correctos no se vuelven a bajar."""
-    import urllib.request
+    """Descarga lo que falte de cada paquete. Los archivos ya presentes y correctos no se vuelven a bajar, y los que se
+    quedaron a medias siguen por donde iban. Los fallos salen como `DownloadError`, con un texto que se puede enseñar."""
+    cancel = cancel or threading.Event()
+    while not _busy.acquire(timeout=0.2):
+        if cancel.is_set():
+            raise DownloadCancelled
+    try:
+        _download(packs, Path(models_dir), progress, cancel)
+    except (DownloadCancelled, DownloadError) as e:
+        if isinstance(e, DownloadError):
+            log.error("Descarga: %s (%s)", e, e.detail)
+        raise
+    except Exception as e:
+        log.exception("Descarga")
+        raise explain(e, name=getattr(e, "filename", None) and Path(e.filename).name or "") from e
+    finally:
+        _busy.release()
 
+
+def _download(packs, models_dir: Path, progress: Progress | None, cancel: threading.Event) -> None:
     total = sum(p.size for p in packs)
     done = 0
 
-    def report(text: str) -> None:
+    def report(text: str, extra: int = 0) -> None:
         if progress:
-            progress(done, total, text)
+            progress(done + extra, total, text)
 
+    models_dir.mkdir(parents=True, exist_ok=True)
+    ensure_space(models_dir, sum(_missing_bytes(models_dir, p) for p in packs))
     for pack in packs:
-        folder = Path(models_dir) / pack.folder
+        folder = models_dir / pack.folder
         folder.mkdir(parents=True, exist_ok=True)
         if pack.marker and pack_present(models_dir, pack):
             done += pack.size
@@ -192,35 +211,40 @@ def download_packs(
         for f in pack.files:
             target = folder / f.name
             report(f"Comprobando {f.name}…")
-            if verify(target, f, cancel):
-                done += f.size
-                report(f"{f.name}: ya estaba")
-                continue
-            part = target.with_name(target.name + ".part")
-            h = _hasher(f)
-            got = 0
-            try:
-                request = urllib.request.Request(f.url, headers={"User-Agent": "Dictador"})
-                with urllib.request.urlopen(request, timeout=60) as r:
-                    with part.open("wb") as out:
-                        while chunk := r.read(1 << 20):
-                            if cancel is not None and cancel.is_set():
-                                raise DownloadCancelled
-                            out.write(chunk)
-                            h.update(chunk)
-                            got += len(chunk)
-                            done += len(chunk)
-                            report(f"Descargando {f.name}")
-            except BaseException:
-                part.unlink(missing_ok=True)
-                raise
-            if got != f.size or h.hexdigest() != _expected(f):
-                part.unlink(missing_ok=True)
-                raise IntegrityError(tr("{name} no ha pasado la verificación de integridad (descarga corrupta).", name=f.name))
-            os.replace(part, target)
+            if not verify(target, f, cancel):
+                _fetch_verified(f, target, lambda n, name=f.name: report(f"Descargando {name}", n), cancel)
+            done += f.size
             if f.extract:
                 report(f"Descomprimiendo {f.name}…")
-                with zipfile.ZipFile(target) as z:
-                    z.extractall(folder)  # extractall descarta rutas absolutas y «..»
-                target.unlink()
+                extract(target, folder, pack.marker)
+                try:
+                    patiently(target.unlink, seconds=3)
+                except OSError:
+                    pass  # ya está descomprimido: el zip que quede no estorba
     report("Listo")
+
+
+def _fetch_verified(f: ModelFile, target: Path, on_bytes: Callable[[int], None], cancel: threading.Event) -> None:
+    part = target.with_name(target.name + ".part")
+    for resumed in (part.is_file(), False):
+        fetch(f.url, part, f.size, on_bytes, cancel)
+        if verify(part, f, cancel):
+            patiently(lambda: os.replace(part, target))
+            return
+        part.unlink(missing_ok=True)
+        if not resumed:  # si venía de una descarga a medias, puede ser culpa de aquel trozo: se baja entero
+            break
+    raise DownloadError(tr("{name} no ha pasado la verificación de integridad (descarga corrupta).", name=f.name))
+
+
+def _missing_bytes(models_dir: Path, pack: ModelPack) -> int:
+    if pack_present(models_dir, pack):
+        return 0
+    folder = models_dir / pack.folder
+    need = 0
+    for f in pack.files:
+        if (folder / f.name).is_file():
+            continue
+        part = folder / (f.name + ".part")
+        need += f.size - (part.stat().st_size if part.is_file() else 0) + (f.size * 4 if f.extract else 0)
+    return max(need, 0)

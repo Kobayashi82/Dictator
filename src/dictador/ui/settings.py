@@ -29,7 +29,7 @@ from dictador.config import Settings, default_models_dir
 from dictador.i18n import LANGUAGE_LABELS, LANGUAGES, N_, language, tr
 from dictador.ui import style
 from dictador.ui.theme import THEME_LABELS, THEMES
-from dictador.ui.widgets import Badge, Combo, SegmentedControl, Switch
+from dictador.ui.widgets import Badge, Combo, SegmentedControl, Switch, fit
 
 FONT_SIZES = (12, 14, 16, 18, 20, 22, 24, 28, 32, 36)
 PARAGRAPH_PAUSES = [("1800", N_("Corta"), N_("Unos 2 segundos de silencio")),
@@ -136,7 +136,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._taken = taken or {}
         self.setWindowTitle(tr("Ajustes"))
-        self.resize(780, 820)
+        self.resize(fit(self, 780, 820))
         self._original = settings
         self.fake_llm = fake_llm
         s = settings
@@ -169,6 +169,7 @@ class SettingsDialog(QDialog):
         save.clicked.connect(self.accept)
         buttons = QHBoxLayout()
         buttons.setContentsMargins(36, 12, 36, 22)
+        buttons.setSpacing(10)
         buttons.addStretch(1)
         buttons.addWidget(cancel)
         buttons.addWidget(save)
@@ -289,7 +290,18 @@ class SettingsDialog(QDialog):
                      tr("«punto y aparte», «borra la última frase», «título: …»"), self.voice_commands)
 
     def _corrector(self, s: Settings) -> None:
-        card = self._card(style.ICON_CHECK, "Corrector", "SUCCESS")
+        outer = self._card(style.ICON_CHECK, "Corrector", "SUCCESS")
+        self.corrector = Switch(s.corrector_enabled)
+        self._option(outer, tr("Corregir lo que dicto"),
+                     tr("Quita las faltas y pone la puntuación. Si lo apaga, se escribe tal como se oye y no hay que "
+                        "descargar nada más."), self.corrector)
+        self.corrector_options = QWidget()
+        card = QVBoxLayout(self.corrector_options)
+        card.setContentsMargins(0, 0, 0, 0)
+        card.setSpacing(14)
+        outer.addWidget(self.corrector_options)
+        self.corrector_options.setVisible(s.corrector_enabled)
+        self.corrector.toggled.connect(self.corrector_options.setVisible)
         self.builtin_status = QLabel()
         self.builtin_status.setFont(style.ui_font(13))
         self.builtin_status.setWordWrap(True)
@@ -369,7 +381,7 @@ class SettingsDialog(QDialog):
         self.glossary = QPlainTextEdit("\n".join(s.glossary))
         self.glossary.setPlaceholderText(tr("Un nombre por línea"))
         self.glossary.setFixedHeight(120)
-        form.addRow(label(tr("Nombres para todos\nlos documentos")), self.glossary)
+        form.addRow(label(tr("Nombres y palabras\nespeciales")), self.glossary)
 
         # Instrucciones del corrector (system prompt), una por modo.
         from dictador.llm.prompts import presets
@@ -466,7 +478,7 @@ class SettingsDialog(QDialog):
     def _download_llm(self) -> None:
         from dictador.ui.models_dialog import ModelsDialog
 
-        ModelsDialog(self._models_dir(), self, include_llm=True).exec()
+        ModelsDialog(self._models_dir(), self, include_llm=True, start=True).exec()
         self._update_builtin_status()
 
     def _browse_models(self) -> None:
@@ -492,7 +504,8 @@ class SettingsDialog(QDialog):
             live_text=self.live_text.isChecked(),
             voice_commands=self.voice_commands.isChecked(),
             dictate_key=self._dictate_key,
-            managed_enabled=s.managed_enabled if where == self._where_start else where != "externo",
+            corrector_enabled=self.corrector.isChecked(),
+            managed_enabled=where != "externo",
             managed_device=where if where != "externo" else s.managed_device,
             autosave_s=self.autosave.value(),
             vad_threshold=round(self.vad_threshold.value(), 2),

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import html
 import json
+import logging
+import re
 import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QPropertyAnimation, QRect, QSize, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEventLoop, QProcess, QPropertyAnimation, QRect, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QColor, QKeySequence, QLinearGradient, QPainter, QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
@@ -34,9 +36,12 @@ from dictador.ui import style
 from dictador.ui.dialogs import DiffDialog, GlossaryDialog
 from dictador.ui.editor import DictationEditor
 from dictador.ui.theme import apply_theme
-from dictador.ui.widgets import IconButton, MenuPanel, MicButton, PillButton, SegmentedControl, Toast, ask, tell
+from dictador.ui.widgets import IconButton, MenuPanel, MicButton, PillButton, SegmentedControl, Toast, ask, fit, tell
 
-FILE_FILTER = N_("Documento de Dictador (*.dictador *.dictado)")
+log = logging.getLogger(__name__)
+
+SAVE_FILTER = N_("Documento de texto (*.txt)")
+OPEN_FILTER = N_("Documentos (*.txt *.md *.dictador *.dictado)")
 FONT_SIZES = (14, 16, 18, 20, 22, 24, 28, 32)
 MODE_OPTIONS = [
     ("prosa", N_("Texto"), N_("Texto normal: se corrigen solas las faltas y la puntuación.")),
@@ -44,6 +49,12 @@ MODE_OPTIONS = [
     ("notas", N_("Lista"), N_("Las enumeraciones («primero…, segundo…») se convierten en una lista.")),
     ("ninguno", N_("Sin corregir"), N_("Escribe exactamente lo que dice, sin corregir nada.")),
 ]
+# Con el corrector apagado, los otros dos modos harían lo mismo que «Texto».
+PLAIN_MODE_OPTIONS = [
+    ("prosa", N_("Texto"), N_("Texto normal, tal como se oye.")),
+    MODE_OPTIONS[1],
+]
+MAX_REVIVALS = 3  # veces seguidas que se vuelve a abrir el corrector si se cierra solo
 PAGE_WIDTH = 900
 # Mantener pulsado más que esto para que pare al soltar (más en el botón: un clic lento no es «mantener»).
 HOLD_MS = {"key": 500, "button": 1000}
@@ -175,6 +186,8 @@ class _Header(QWidget):
 
 
 class MainWindow(QMainWindow):
+    closed = Signal()  # se ha cerrado de verdad (no se ha cancelado al preguntar)
+
     def __init__(self, settings: Settings, fake_asr: bool = False, fake_llm: bool = False):
         super().__init__()
         self.settings = settings
@@ -184,6 +197,11 @@ class MainWindow(QMainWindow):
         self.server = None  # llama-server propio (corrector integrado)
         self.suppress_dictation = False  # el asistente prueba el micrófono sin escribir en el documento
         self._llm_state = ("sin-configurar", "")
+        self._sent_to: dict[str, object] = {}  # párrafo → llama-server al que se mandó a corregir
+        self._revivals = 0
+        self._gpu_failed = False  # la tarjeta gráfica no ha podido con el corrector: en esta sesión, el procesador
+        self._on_leave = None
+        self._when_corrected = None  # lo que se hará cuando no quede nada por corregir (cerrar, abrir otro…)
 
         self.model = DocumentModel(self)
         self.model.mode = settings.mode
@@ -222,7 +240,7 @@ class MainWindow(QMainWindow):
         self.model.paragraph_closed.connect(self._on_paragraph_closed)
         self.editor.show_diff.connect(self.show_diff)
         self.editor.revert.connect(self.model.revert)
-        self.editor.recorrect.connect(self.model.request_recorrect)
+        self.editor.recorrect.connect(self.recorrect)
 
         self._build_actions()
         self.canvas = _Canvas(self.editor, self)
@@ -250,11 +268,22 @@ class MainWindow(QMainWindow):
         self._autosave.timeout.connect(self.autosave)
         self._autosave.start(max(10, settings.autosave_s) * 1000)
 
-        self.resize(QSize(1180, 860))
-        self.setMinimumSize(QSize(860, 600))
+        self._place()
         self.configure_llm()
 
     # -- construcción ---------------------------------------------------------------------------------------------
+
+    def _place(self) -> None:
+        """Donde y como estaba al cerrarla la última vez; la primera, en el centro. Qt se encarga de que no aparezca
+        fuera si ya no está esa pantalla."""
+        self.setMinimumSize(fit(self, 860, 600))
+        saved = QByteArray.fromBase64(self.settings.window_geometry.encode("ascii", "ignore"))
+        if not saved.isEmpty() and self.restoreGeometry(saved):
+            return
+        self.resize(fit(self, 1180, 860))
+        frame = self.frameGeometry()
+        frame.moveCenter(self.screen().availableGeometry().center())
+        self.move(frame.topLeft())
 
     def _action(self, text: str, slot, shortcut=None, checkable=False) -> QAction:
         act = QAction(text, self)
@@ -276,8 +305,7 @@ class MainWindow(QMainWindow):
         self.act_save_as = self._action(tr("Guardar con otro nombre…"), self.file_save_as, "Ctrl+Shift+S")
         self.act_word = self._action(tr("Guardar como documento de Word…"), self.file_export_word, "Ctrl+E")
         self.act_print = self._action(tr("Imprimir…"), self.file_print, QKeySequence.StandardKey.Print)
-        self.act_export = self._action(tr("Exportar como texto o Markdown…"), self.file_export)
-        self.act_import = self._action(tr("Importar un texto…"), self.file_import)
+        self.act_export = self._action(tr("Exportar como Markdown…"), self.file_export)
         self.act_transcribe = self._action(tr("Transcribir archivos de audio…"), self.file_transcribe, "Ctrl+T")
         self.act_bigger = self._action(tr("Letra más grande"), lambda: self.change_font(+1), "Ctrl++")
         self.act_smaller = self._action(tr("Letra más pequeña"), lambda: self.change_font(-1), "Ctrl+-")
@@ -304,7 +332,7 @@ class MainWindow(QMainWindow):
             b.clicked.connect(act.trigger)
             row.addWidget(b)
         row.addStretch(1)
-        self.mode_control = SegmentedControl([(k, tr(t), tr(h)) for k, t, h in MODE_OPTIONS], header)
+        self.mode_control = SegmentedControl(self._mode_options(), header)
         self.mode_control.set_current(self.model.mode, animate=False)
         self.mode_control.changed.connect(self.set_mode)
         row.addWidget(self.mode_control, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -318,6 +346,10 @@ class MainWindow(QMainWindow):
         row.addWidget(self.more_button)
         return header
 
+    def _mode_options(self) -> list[tuple[str, str, str]]:
+        options = MODE_OPTIONS if self.settings.corrector_enabled else PLAIN_MODE_OPTIONS
+        return [(k, tr(t), tr(h)) for k, t, h in options]
+
     def more_menu(self) -> MenuPanel:
         """El panel de «Más»: pocas opciones, grandes y agrupadas."""
         panel = MenuPanel(self)
@@ -325,19 +357,19 @@ class MainWindow(QMainWindow):
         if recent:
             panel.add_section(tr("Abrir de nuevo"))
             for f in recent[:4]:
-                panel.add_row(style.ICON_RECENT, Path(f).stem, lambda f=f: self.maybe_save() and self.open_path(Path(f)))
+                panel.add_row(style.ICON_RECENT, Path(f).stem, lambda f=f: self.open_file(Path(f)))
         panel.add_section(tr("Documento"))
         panel.add_row(style.ICON_SAVE_AS, tr("Guardar con otro nombre…"), self.act_save_as.trigger)
-        panel.add_row(style.ICON_EXPORT, tr("Exportar como texto…"), self.act_export.trigger)
-        panel.add_row(style.ICON_IMPORT, tr("Importar un texto…"), self.act_import.trigger)
+        panel.add_row(style.ICON_EXPORT, tr("Exportar como Markdown…"), self.act_export.trigger)
         panel.add_row(style.ICON_AUDIO, tr("Transcribir archivos de audio…"), self.act_transcribe.trigger)
-        panel.add_section(tr("Corrección"))
-        panel.add_row(style.ICON_BOOK, tr("Nombres y palabras especiales…"), self.act_glossary.trigger)
-        panel.add_row(style.ICON_HIGHLIGHT, tr("Marcar lo que se ha corregido"), self._toggle_highlight,
-                      toggle=self.settings.highlight_changes)
-        if any(self._can_retry(p) for p in self.model.paragraphs):
-            panel.add_row(style.ICON_WARNING, tr("Reintentar los párrafos sin corregir"), self.act_retry.trigger)
-        panel.add_row(style.ICON_REFRESH, tr("Volver a corregir todo"), self.act_correct_all.trigger)
+        if self.settings.corrector_enabled:
+            panel.add_section(tr("Corrección"))
+            panel.add_row(style.ICON_BOOK, tr("Nombres y palabras especiales…"), self.act_glossary.trigger)
+            panel.add_row(style.ICON_HIGHLIGHT, tr("Marcar lo que se ha corregido"), self._toggle_highlight,
+                          toggle=self.settings.highlight_changes)
+            if any(self._can_retry(p) for p in self.model.paragraphs):
+                panel.add_row(style.ICON_WARNING, tr("Reintentar los párrafos sin corregir"), self.act_retry.trigger)
+            panel.add_row(style.ICON_REFRESH, tr("Volver a corregir todo"), self.act_correct_all.trigger)
         panel.add_tiles([
             (style.ICON_HELP, tr("Ayuda"), self.act_help.trigger),
             (style.ICON_SETTINGS, tr("Ajustes"), self.act_settings.trigger),
@@ -381,6 +413,7 @@ class MainWindow(QMainWindow):
     def start_dictation(self) -> None:
         if self.engine.running or self._file_job or not self.ensure_models():
             return
+        self._when_corrected = None  # si se había quedado esperando para cerrar, ya no
         self.engine.set_mode(self.model.mode)
         self.engine.start()
         self.canvas.mic.set_state("loading")
@@ -392,6 +425,16 @@ class MainWindow(QMainWindow):
         self.engine.stop()
         self.canvas.mic.set_state("idle")
         self._refresh_status()
+
+    def settle_dictation(self) -> None:
+        """Para de dictar y espera a que llegue lo último que se ha dicho: si no, acabaría en el documento siguiente."""
+        self.stop_dictation()
+        skip_input = QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
+        deadline = time.monotonic() + 8
+        while self.engine.busy and time.monotonic() < deadline:
+            QApplication.processEvents(skip_input, 30)
+            time.sleep(0.01)
+        QApplication.processEvents(skip_input)
 
     # -- botón y tecla: un toque empieza y otro para; si se mantiene pulsado, para al soltar -------------------------
 
@@ -475,8 +518,9 @@ class MainWindow(QMainWindow):
         if current is not None:
             current.mode = mode
         self.mode_control.set_current(mode)
-        self.model.set_modified(True)
-        self.notify(tr(dict((k, h) for k, _t, h in MODE_OPTIONS)[mode]), 3500)
+        hint = next((h for k, _t, h in self._mode_options() if k == mode), "")
+        if hint:
+            self.notify(hint, 3500)
 
     def on_sentence(self, text: str) -> None:
         if self.suppress_dictation:
@@ -545,7 +589,7 @@ class MainWindow(QMainWindow):
         if self._file_job or self.engine.running:
             self.notify(tr("Pulse «Parar» antes de transcribir otro archivo."))
             return
-        if not self.ensure_models() or not self.maybe_save():
+        if not self.ensure_models() or not self.can_leave(self.file_transcribe):
             return
         patterns = " ".join(f"*{e}" for e in AUDIO_EXTENSIONS)
         names, _ = QFileDialog.getOpenFileNames(
@@ -635,8 +679,42 @@ class MainWindow(QMainWindow):
             return self.file_save()
         return choice == 1
 
-    def file_new(self) -> None:
+    # Lo que se ha guardado y aún se está corrigiendo se vuelve a guardar solo cuando termina; para eso el documento
+    # tiene que seguir abierto. Por eso, antes de dejarlo, se ofrece esperar.
+
+    def _correcting(self) -> bool:
+        return self.corrector.configured and any(p.status in ("pending", "correcting") for p in self.model.paragraphs)
+
+    def can_leave(self, then, closing: bool = False) -> bool:
+        """Si se puede dejar este documento ahora. Si se elige esperar al corrector, `then` se hará al terminar."""
+        self._when_corrected = None
+        self.settle_dictation()
         if not self.maybe_save():
+            return False
+        if self.path is None or self.model.modified or not storage.saves_in_place(self.path) or not self._correcting():
+            return True
+        choice = ask(
+            self,
+            tr("Aún se está corrigiendo"),
+            tr("El documento está guardado, pero falta corregir lo último que ha dictado. Si espera un momento, se "
+               "guardará ya corregido."),
+            [tr("Esperar"), tr("Cerrar ya") if closing else tr("Seguir sin esperar"), tr("Cancelar")],
+            icon=style.ICON_CHECK,
+        )
+        if choice == 0:
+            if not self._correcting():  # ha terminado mientras se preguntaba
+                return True
+            self._when_corrected = then
+            self.notify(tr("Terminando de corregir…"), 6000)
+        return choice == 1
+
+    def _check_corrected(self) -> None:
+        if self._when_corrected is not None and not self._correcting():
+            then, self._when_corrected = self._when_corrected, None
+            QTimer.singleShot(0, then)
+
+    def file_new(self) -> None:
+        if not self.can_leave(self.file_new):
             return
         self._abandon_transcription()
         self.path = None
@@ -644,16 +722,31 @@ class MainWindow(QMainWindow):
         self._update_title()
 
     def file_open(self) -> None:
-        if not self.maybe_save():
+        if not self.can_leave(self.file_open):
             return
         start = str(self.path.parent) if self.path else str(documents_dir())
-        name, _ = QFileDialog.getOpenFileName(self, tr("Abrir un documento"), start, tr(FILE_FILTER))
+        name, _ = QFileDialog.getOpenFileName(self, tr("Abrir un documento"), start,
+                                              tr(OPEN_FILTER) + ";;" + tr("Todos los archivos (*)"))
         if name:
             self.open_path(Path(name))
 
+    def open_file(self, path: Path) -> None:
+        """Abre un documento desde fuera (los recientes, un doble clic), preguntando antes por el que hay."""
+        if self.can_leave(lambda: self.open_file(path)):
+            self.open_path(path)
+
+    def activate(self, file: str = "") -> None:
+        """Han vuelto a abrir el programa: en vez de otra ventana, se trae esta (con el documento que pidieran)."""
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        if file and QApplication.activeModalWidget() is None:
+            self.open_file(Path(file))
+
     def open_path(self, path: Path) -> bool:
         try:
-            paragraphs, mode, glossary = storage.load(path)
+            paragraphs, mode, glossary = storage.open_document(path, self.model.mode)
         except storage.StorageError as e:
             tell(self, tr("No se puede abrir ese documento"), str(e), warning=True)
             return False
@@ -674,28 +767,38 @@ class MainWindow(QMainWindow):
                 self._on_paragraph_closed(p.id)
 
     def file_save(self) -> bool:
-        if self.path is None:
+        if self.path is None or not storage.saves_in_place(self.path):
             return self.file_save_as()
         return self._save_to(self.path)
 
     def file_save_as(self) -> bool:
-        start = str(self.path) if self.path else str(documents_dir() / (tr("Mi documento") + ".dictador"))
-        name, _ = QFileDialog.getSaveFileName(self, tr("Guardar el documento"), start, tr(FILE_FILTER))
+        start = str(self._export_base()) + storage.EXTENSION
+        name, _ = QFileDialog.getSaveFileName(self, tr("Guardar el documento"), start, tr(SAVE_FILTER))
         if not name:
             return False
         path = Path(name)
-        if path.suffix.lower() not in (storage.EXTENSION, ".dictado"):
-            path = path.with_suffix(storage.EXTENSION)
+        if path.suffix.lower() != storage.EXTENSION:
+            path = path.with_name(path.name + storage.EXTENSION)
+            if path.exists() and ask(self, tr("Ya hay un documento con ese nombre"),
+                                     tr("¿Quiere sustituir «{name}»?", name=path.name),
+                                     [tr("Sustituir"), tr("Cancelar")], primary=1, icon=style.ICON_WARNING) != 0:
+                return False
         return self._save_to(path)
 
     def _save_to(self, path: Path) -> bool:
         self.editor.reconcile()
         try:
-            storage.save(path, self.model.paragraphs, self.model.mode, self.model.glossary)
+            storage.save_text(path, self.model.paragraphs)
         except OSError as e:
+            log.warning("No se ha podido guardar: %s", e)
             tell(self, tr("No se ha podido guardar"),
                  tr("Pruebe a guardarlo en otra carpeta.") + "\n\n" + tr("(Detalle: {detail})", detail=e), warning=True)
             return False
+        if self.path is not None and not storage.saves_in_place(self.path):
+            # Era un documento de antes: a partir de ahora se trabaja con el de texto (el otro se queda donde estaba).
+            self.settings.recent_files = [f for f in self.settings.recent_files if Path(f) != self.path]
+            self.settings.glossary = self._glossary()  # en el texto no cabe: sus nombres pasan a los generales
+            self.model.glossary = []
         self.path = path
         self.model.set_modified(False)
         self.settings.add_recent(str(path))
@@ -704,8 +807,22 @@ class MainWindow(QMainWindow):
         self.notify(tr("Guardado"))
         return True
 
+    def _save_corrected(self) -> None:
+        """El documento ya estaba guardado y ha llegado una corrección: se guarda otra vez, sin decir nada."""
+        try:
+            storage.save_text(self.path, self.model.paragraphs)
+        except OSError as e:
+            log.warning("No se ha podido guardar lo corregido: %s", e)
+            return  # queda como modificado: al cerrar, se preguntará
+        self.model.set_modified(False)
+
     def _export_base(self) -> Path:
-        return self.path.with_suffix("") if self.path else documents_dir() / tr("Mi documento")
+        """Dónde proponer guardar, sin extensión: el nombre que tiene o, si es nuevo, el de su título."""
+        if self.path:
+            return self.path.with_suffix("")
+        title = next((p.text for p in self.model.paragraphs if p.style == "title" and p.text.strip()), "")
+        name = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title).split())[:80].strip(" .")
+        return documents_dir() / (name or tr("Mi documento"))
 
     def file_export_word(self) -> None:
         self.editor.reconcile()
@@ -726,14 +843,10 @@ class MainWindow(QMainWindow):
 
     def file_export(self) -> None:
         self.editor.reconcile()
-        name, chosen = QFileDialog.getSaveFileName(
-            self, tr("Exportar"), str(self._export_base()) + ".txt", tr("Texto (*.txt);;Markdown (*.md);;Documento de Word (*.docx)")
-        )
+        name, _ = QFileDialog.getSaveFileName(self, tr("Exportar"), str(self._export_base()) + ".md", "Markdown (*.md)")
         if not name:
             return
-        path = Path(name)
-        if path.suffix.lower() not in (".docx", ".md", ".txt"):
-            path = path.with_suffix({"Markdown": ".md", tr("Documento de Word"): ".docx"}.get(chosen.split(" (")[0], ".txt"))
+        path = Path(name) if name.lower().endswith(".md") else Path(name + ".md")
         try:
             storage.export(path, self.model.paragraphs)
         except (OSError, storage.StorageError) as e:
@@ -769,24 +882,6 @@ class MainWindow(QMainWindow):
         )
         doc.setHtml("<body>" + "".join(parts) + "</body>")
         return doc
-
-    def file_import(self) -> None:
-        if not self.maybe_save():
-            return
-        name, _ = QFileDialog.getOpenFileName(self, tr("Importar un texto"), str(documents_dir()), tr("Texto o Markdown (*.txt *.md)"))
-        if not name:
-            return
-        try:
-            paragraphs = storage.import_text(name, mode=self.model.mode)
-        except OSError as e:
-            tell(self, tr("No se puede leer ese archivo"), str(e), warning=True)
-            return
-        self._abandon_transcription()
-        self.path = None
-        self.model.load(paragraphs, mode=self.model.mode, glossary=[])
-        self.model.set_modified(True)
-        self._update_title()
-        self.notify(tr("Importados {count} párrafos", count=len(paragraphs)))
 
     def change_font(self, step: int) -> None:
         current = self.settings.font_size
@@ -859,8 +954,15 @@ class MainWindow(QMainWindow):
     # -- corrección ------------------------------------------------------------------------------------------------
 
     def configure_llm(self) -> None:
+        """Pone en marcha el corrector que digan los ajustes (o ninguno)."""
         s = self.settings
-        if self.fake_llm:
+        self._revivals = 0
+        self._gpu_failed = False
+        self.mode_control.set_options(self._mode_options(), self.model.mode)
+        if not s.corrector_enabled:
+            self._stop_server()
+            self.corrector.set_client(None)
+        elif self.fake_llm:
             from dictador.llm.client import FakeLLMClient
 
             self._stop_server()
@@ -893,9 +995,9 @@ class MainWindow(QMainWindow):
             self.corrector.set_client(None)
             self._on_llm_status("error", tr("Falta descargar el corrector (Más › Ajustes › Corrector)."))
             return
-        layers = s.managed_gpu_layers if s.managed_device == "gpu" else 0
+        layers = s.managed_gpu_layers if s.managed_device == "gpu" and not self._gpu_failed else 0
         config = (exe, gguf, s.managed_port, layers, s.managed_ctx)
-        if self.server is None or not self.server.same_config(*config):
+        if self.server is None or not self.server.alive or not self.server.same_config(*config):
             self._stop_server()
             self.server = ManagedServer(*config, log_path=localdata_dir() / "llama-server.log")
             try:
@@ -916,6 +1018,18 @@ class MainWindow(QMainWindow):
             self.server.stop()
             self.server = None
 
+    def _revive_server(self) -> None:
+        """Si el corrector integrado se ha cerrado solo (falta de memoria, un fallo del controlador…), se vuelve a abrir."""
+        server = self.server
+        if server is None or server.alive or self._revivals >= MAX_REVIVALS:
+            return
+        self._revivals += 1
+        log.warning("El corrector se ha cerrado (%s). Se vuelve a abrir, vez %d.", server.error or "sin avisar",
+                    self._revivals)
+        if server.gpu_layers and server.error:  # ni siquiera llegó a arrancar en la tarjeta gráfica
+            self._gpu_failed = True
+        self._configure_managed()
+
     def _glossary(self) -> list[str]:
         seen, terms = set(), []
         for t in self.settings.glossary + self.model.glossary:
@@ -932,6 +1046,7 @@ class MainWindow(QMainWindow):
             self.model.set_status(pid, "closed")
             return
         s = self.settings
+        self._sent_to[pid] = self.server
         self.corrector.enqueue(
             CorrectionJob(
                 pid=pid,
@@ -953,19 +1068,45 @@ class MainWindow(QMainWindow):
             self.model.set_status(pid, "correcting")
 
     def _on_correction_finished(self, pid: str, raw: str, corrected, reason: str) -> None:
+        sent_to = self._sent_to.pop(pid, None)
+        if corrected is not None:
+            self._revivals = 0
+        elif sent_to is not None and not sent_to.alive:
+            self._revive_server()
         p = self.model.get(pid)
-        if p is None:
+        if p is not None and p.status in ("pending", "correcting"):
+            self._apply_correction(p, raw, corrected, reason, sent_to)
+        self._check_corrected()
+
+    def _apply_correction(self, p, raw: str, corrected, reason: str, sent_to) -> None:
+        server_replaced = corrected is None and sent_to is not None and self.server not in (None, sent_to)
+        if self.corrector.configured and (p.raw != raw or server_replaced):
+            # El párrafo ha cambiado mientras se corregía, o el corrector se cerró y ya hay otro: se manda de nuevo.
+            p.status = "pending"
+            self._on_paragraph_closed(p.id)
             return
-        if p.status == "correcting":
-            if self.model.apply_correction(pid, raw, corrected, reason) and corrected != raw:
-                self.editor.flash(pid)
-        elif p.status == "pending" and p.raw == raw and not self.corrector.configured:
-            self.model.set_status(pid, "closed", reason)
+        saved = self.path is not None and not self.model.modified and storage.saves_in_place(self.path)
+        if corrected is None and not self.corrector.configured:
+            self.model.set_status(p.id, "closed")
+            return
+        p.status = "correcting"
+        before = p.text
+        if self.model.apply_correction(p.id, raw, corrected, reason) and corrected != raw:
+            self.editor.flash(p.id)
+        if saved:
+            if p.text == before:
+                self.model.set_modified(False)
+            else:
+                self._save_corrected()
 
     def _on_llm_status(self, state: str, detail: str) -> None:
         self._llm_state = (state, detail)
+        if state == "error":
+            self._revive_server()
 
     def _llm_text(self) -> str:
+        if not self.settings.corrector_enabled:
+            return tr("Corrector: desactivado")
         state, detail = self._llm_state
         return {
             "ok": tr("Corrector: listo") + (tr(" (simulado)") if self.fake_llm else ""),
@@ -983,17 +1124,33 @@ class MainWindow(QMainWindow):
     def _can_retry(p) -> bool:
         return p.status in ("rejected", "closed") and not p.user_edited and p.style != "title" and p.mode != "ninguno"
 
+    def _corrector_ready(self) -> bool:
+        """Sin corrector no se intenta: volver a corregir empieza por tirar la corrección que ya había."""
+        if self.corrector.configured:
+            return True
+        self.notify(tr("El corrector está desactivado. Puede activarlo en «Más» › «Ajustes».")
+                    if not self.settings.corrector_enabled else self._llm_text(), 4500)
+        return False
+
+    def recorrect(self, pid: str) -> None:
+        if self._corrector_ready():
+            self.model.request_recorrect(pid)
+
     def retry_failed(self) -> None:
+        if not self._corrector_ready():
+            return
         for p in list(self.model.paragraphs):
             if self._can_retry(p):
                 self.model.request_recorrect(p.id)
 
     def recorrect_all(self) -> None:
+        if not self._corrector_ready():
+            return
         choice = ask(
             self,
             tr("¿Volver a corregir todo?"),
-            tr("Se volverán a corregir todos los párrafos dictados que no haya cambiado a mano, partiendo de lo que se "
-               "oyó al dictar."),
+            tr("Se volverán a corregir los párrafos que ha dictado desde que abrió el documento y que no haya cambiado a "
+               "mano, partiendo de lo que se oyó."),
             [tr("Corregir de nuevo"), tr("Cancelar")],
         )
         if choice != 0:
@@ -1003,10 +1160,11 @@ class MainWindow(QMainWindow):
                 self.model.request_recorrect(p.id)
 
     def edit_glossary(self) -> None:
-        dialog = GlossaryDialog(self.model.glossary, self)
+        dialog = GlossaryDialog(self._glossary(), self)
         if dialog.exec():
-            self.model.glossary = dialog.terms()
-            self.model.set_modified(True)
+            self.settings.glossary = dialog.terms()
+            self.model.glossary = []  # los de un documento de antes ya están entre los generales
+            self.save_settings()
 
     def open_settings(self) -> None:
         from dictador.ui.settings import SettingsDialog
@@ -1024,6 +1182,7 @@ class MainWindow(QMainWindow):
         for name, value in vars(new).items():
             setattr(self.settings, name, value)
         self.save_settings()
+        self._offer_corrector_download()
         self.editor.italic = self.settings.document_italic
         self.editor.set_text_font(style.DOCUMENT_FONT, self.settings.font_size)
         apply_theme(self.settings.theme)
@@ -1041,9 +1200,30 @@ class MainWindow(QMainWindow):
             if choice == 0:
                 self.restart_app()
 
+    def _offer_corrector_download(self) -> None:
+        """Con el corrector activado pero sin descargar no se corregiría nada: se ofrece descargarlo en el momento."""
+        from dictador.models.download import LLM_PACKS, pack_present
+        from dictador.ui.models_dialog import ModelsDialog
+
+        s = self.settings
+        folder = s.models_path()
+        missing = sum(p.size for p in LLM_PACKS if not pack_present(folder, p))
+        if (self.fake_llm or not s.corrector_enabled or not s.managed_enabled or not missing
+                or (s.managed_server_path and s.managed_model_path)):
+            return
+        choice = ask(self, tr("Falta descargar el corrector"),
+                     tr("Son {size} MB y solo hay que hacerlo una vez. Hasta entonces se escribirá lo que diga, sin "
+                        "corregir.", size=f"{missing / 1_000_000:,.0f}".replace(",", ".")),
+                     [tr("Descargar ahora"), tr("Más tarde")], icon=style.ICON_DOWNLOAD)
+        if choice == 0:
+            ModelsDialog(folder, self, include_llm=True, start=True).exec()
+
     def restart_app(self) -> None:
         """Vuelve a abrir el programa (con el mismo documento) para aplicar el idioma."""
-        if not self.close():  # ha cancelado al preguntarle si guardar
+        self._on_leave = self.restart_app  # si elige esperar al corrector, al terminar se reinicia (no solo se cierra)
+        closed = self.close()
+        self._on_leave = None
+        if not closed:  # ha cancelado al preguntarle si guardar
             return
         args = [] if getattr(sys, "frozen", False) else ["-m", "dictador"]
         args += ["--fake-asr"] * self.fake_asr + ["--fake-llm"] * self.fake_llm
@@ -1059,9 +1239,10 @@ class MainWindow(QMainWindow):
             pass
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self.maybe_save():
+        if not self.can_leave(self._on_leave or self.close, closing=True):
             event.ignore()
             return
+        self.settings.window_geometry = bytes(self.saveGeometry().toBase64()).decode("ascii")
         QApplication.instance().removeEventFilter(self)
         self._file_job = 0
         self.transcriber.shutdown()
@@ -1070,4 +1251,5 @@ class MainWindow(QMainWindow):
         self._stop_server()
         self.clear_recovery()
         self.save_settings()
+        self.closed.emit()
         event.accept()

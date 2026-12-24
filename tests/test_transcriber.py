@@ -117,7 +117,7 @@ def wait(app, condition, seconds=20):
 
 def test_file_goes_to_a_new_document(app, window, tmp_path):
     window.model.append_sentence("Lo de antes.", "ninguno")
-    window.path = tmp_path / "antes.dictador"
+    window.path = tmp_path / "antes.txt"
     window.transcribe_files([tone_wav(tmp_path / "a.wav")])
     assert window.path is None and window.canvas.mic.state == "listening"
     window.start_dictation()

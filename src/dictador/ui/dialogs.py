@@ -1,4 +1,4 @@
-"""Diálogos pequeños: ver cambios y glosario del documento."""
+"""Diálogos pequeños: ver cambios y nombres especiales."""
 
 from __future__ import annotations
 
@@ -56,13 +56,13 @@ class DiffDialog(QDialog):
 class GlossaryDialog(QDialog):
     def __init__(self, terms: list[str], parent=None):
         super().__init__(parent)
-        self.setWindowTitle(tr("Glosario del documento"))
-        self.resize(420, 360)
+        self.setWindowTitle(tr("Nombres y palabras especiales"))
+        self.resize(460, 420)
         layout = QVBoxLayout(self)
         layout.addWidget(
             QLabel(
-                tr("Nombres de personajes, lugares y vocabulario raro de este documento, uno por línea.\n"
-                   "Se guardan con el proyecto y se suman al glosario general.")
+                tr("Nombres de personas, lugares y palabras poco corrientes, uno por línea.\n"
+                   "El corrector los respetará y los escribirá bien en todos los documentos.")
             )
         )
         self.edit = QPlainTextEdit("\n".join(terms))

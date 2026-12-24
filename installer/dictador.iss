@@ -1,7 +1,7 @@
 ; Instalador de Dictador (Inno Setup 6). Se compila con `uv run python installer/build.py`.
 ; Instala para el usuario actual (sin pedir permisos de administrador), crea el icono del escritorio y del menú
-; Inicio y hace que los documentos .dictador se abran con doble clic. Los modelos no van dentro: los descarga el
-; asistente del programa la primera vez.
+; Inicio y sale en «Abrir con» de los .txt. Los modelos no van dentro: los descarga el asistente del programa la
+; primera vez.
 
 #ifndef AppVersion
   #define AppVersion "1.0.0"
@@ -50,7 +50,10 @@ Name: "{autoprograms}\Dictador"; Filename: "{app}\Dictador.exe"
 Name: "{autodesktop}\Dictador"; Filename: "{app}\Dictador.exe"; Tasks: desktopicon
 
 [Registry]
-; Documentos .dictador (y los antiguos .dictado) se abren con Dictador.
+; Los documentos son .txt: Dictador se ofrece en «Abrir con», sin quitárselos al Bloc de notas. Los de antes (.dictador
+; y .dictado) se abren con doble clic.
+Root: HKA; Subkey: "Software\Classes\.txt\OpenWithProgids"; ValueType: string; ValueName: "Dictador.Documento"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "Dictador.Documento"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\.dictador"; ValueType: string; ValueName: ""; ValueData: "Dictador.Documento"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\.dictado"; ValueType: string; ValueName: ""; ValueData: "Dictador.Documento"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\Dictador.Documento"; ValueType: string; ValueName: ""; ValueData: "Documento de Dictador"; Flags: uninsdeletekey
