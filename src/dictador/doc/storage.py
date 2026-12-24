@@ -1,11 +1,12 @@
-"""Guardar y abrir documentos (texto normal, `.txt`), exportarlos y leer los `.dictador` de antes.
+"""Guardar y abrir documentos y exportarlos a otros formatos.
 
-Hasta la 1.1 los documentos eran `.dictador`: JSON con lo que se oyó y lo que se corrigió de cada párrafo. Ese formato
-se sigue abriendo y es el de la copia de recuperación, que no debe perder nada.
+El formato propio, `.dictador`, es JSON con todo: lo que se oyó y lo que se corrigió de cada párrafo, su estado, el modo
+y los nombres especiales. También se abren y se guardan archivos `.txt`, que solo llevan el texto.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -18,19 +19,19 @@ from dictador.i18n import tr
 FORMAT = "dictador"
 OLD_FORMATS = ("dictado",)  # versiones anteriores del programa, que se llamaba «Dictado»
 VERSION = 1
-EXTENSION = ".txt"
-OLD_EXTENSIONS = (".dictador", ".dictado")  # se abren, pero se guardan como texto con otro nombre
+EXTENSION = ".dictador"
+OWN_EXTENSIONS = (EXTENSION, ".dictado")
 
 
 class StorageError(Exception):
     pass
 
 
-def _atomic_write(path: Path, data: str) -> None:
+def _atomic_write(path: Path, data: str | bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     try:
-        with tmp.open("w", encoding="utf-8") as f:
+        with tmp.open("wb") if isinstance(data, bytes) else tmp.open("w", encoding="utf-8") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())  # si se va la luz, que quede el de antes o el nuevo, no uno vacío
@@ -43,23 +44,35 @@ def _atomic_write(path: Path, data: str) -> None:
 # -- documentos -------------------------------------------------------------------------------------------------------
 
 
+def keeps_everything(path: str | Path) -> bool:
+    """Si es del formato propio; en los demás solo cabe el texto."""
+    return Path(path).suffix.lower() in OWN_EXTENSIONS
+
+
 def saves_in_place(path: str | Path) -> bool:
-    """Si «Guardar» puede escribir en ese mismo archivo: los que no son texto normal se guardan con otro nombre."""
-    return Path(path).suffix.lower() not in (*OLD_EXTENSIONS, ".md")
+    """Si «Guardar» puede escribir en ese mismo archivo: en un Markdown se perdería el formato que tuviera."""
+    return Path(path).suffix.lower() != ".md"
 
 
 def open_document(path: str | Path, mode: str) -> tuple[list[Paragraph], str, list[str]]:
     """Devuelve (párrafos, modo, glosario del documento). El texto no guarda el modo: se queda el que había."""
-    if Path(path).suffix.lower() in OLD_EXTENSIONS:
+    if keeps_everything(path):
         return load(path)
     return import_text(path, mode), mode, []
+
+
+def save_document(path: str | Path, paragraphs: list[Paragraph], mode: str, glossary: list[str]) -> None:
+    if keeps_everything(path):
+        save(path, paragraphs, mode, glossary)
+    else:
+        save_text(path, paragraphs)
 
 
 def save_text(path: str | Path, paragraphs: list[Paragraph]) -> None:
     _atomic_write(Path(path), export_text(paragraphs))
 
 
-# -- formato con todo (recuperación y documentos antiguos) ------------------------------------------------------------
+# -- formato propio ---------------------------------------------------------------------------------------------------
 
 
 def to_json(paragraphs: list[Paragraph], mode: str, glossary: list[str], created: str | None = None) -> str:
@@ -155,8 +168,9 @@ def export_docx(path: str | Path, paragraphs: list[Paragraph]) -> None:
             run = par.add_run(line)
             if i < len(lines) - 1:
                 run.add_break()
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    doc.save(str(path))
+    data = io.BytesIO()
+    doc.save(data)
+    _atomic_write(Path(path), data.getvalue())
 
 
 def export(path: str | Path, paragraphs: list[Paragraph]) -> None:

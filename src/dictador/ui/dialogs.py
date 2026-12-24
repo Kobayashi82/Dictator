@@ -57,12 +57,12 @@ class GlossaryDialog(QDialog):
     def __init__(self, terms: list[str], parent=None):
         super().__init__(parent)
         self.setWindowTitle(tr("Nombres y palabras especiales"))
-        self.resize(460, 420)
+        self.resize(620, 420)
         layout = QVBoxLayout(self)
         layout.addWidget(
             QLabel(
-                tr("Nombres de personas, lugares y palabras poco corrientes, uno por línea.\n"
-                   "El corrector los respetará y los escribirá bien en todos los documentos.")
+                tr("Nombres de personas, lugares y palabras poco corrientes de este documento, uno por línea.\n"
+                   "Se guardan con él y se suman a los que haya en Ajustes para todos los documentos.")
             )
         )
         self.edit = QPlainTextEdit("\n".join(terms))

@@ -20,7 +20,8 @@ Everything happens on your own computer (it only needs a connection to download 
 Download **`Instalar Dictador.exe`** (~85 MB) from the [latest release](https://gitea.kobayashi82.net/Kobayashi82/Dictator/releases/latest).
 
 It installs for the current user without asking for administrator rights, adds icons to the desktop and Start
-menu, and shows up in "Open with" for `.txt` files. The first time the app opens, a **wizard** with large text:
+menu, makes `.dictador` documents open with a double click and shows up in "Open with" for `.txt` files. The first time
+the app opens, a **wizard** with large text:
 
 1. says hello;
 2. asks whether you want the **corrector** (if not, it isn't downloaded);
@@ -46,14 +47,15 @@ Microphone → Silero VAD → sentences (short pause) → Parakeet → editor
 - **Long pause** (2.5 s), "new paragraph", `Ctrl+Enter` or stopping: closes the paragraph and sends it to the
   corrector.
 - **Poetry:** its own, shorter pauses: 0.35 s closes the line (each on its own line) and 1.3 s the stanza.
-- Each paragraph keeps the **original and the corrected text** while the document is open. With **More › Highlight what was corrected**, a
+- Each paragraph keeps the **original and the corrected text**. With **More › Highlight what was corrected**, a
   mark in the margin shows its state (blue = correcting, green = corrected, orange = correction discarded, purple =
   edited by hand); click it (or right-click) to see the changes, revert to the original or correct it again. Once you edit a paragraph by hand, the corrector leaves it
   alone.
 - **Modes:** Text, Poetry, List and No correction.
 - **Voice commands:** "new paragraph", "new stanza", "delete last sentence" / "scratch that", "title …". In
   Spanish: «punto y aparte», «nuevo párrafo», «nueva estrofa», «borra la última frase», «título …».
-- **Special names and words** (glossary), so that the corrector respects proper names and unusual vocabulary.
+- **Special names and words** (glossary), general and per document, so that the corrector respects proper names and
+  unusual vocabulary.
 - Light and dark theme, following Windows by default. The window remembers its size and position.
 
 ## The corrector
@@ -92,15 +94,16 @@ paragraph keeps Parakeet's text; it can be retried later from **More**.
 
 ## Files
 
-- Documents are plain **`.txt`** files (UTF-8, one block per paragraph) that open in any program. When reopened,
-  dictation continues at the end. If you save before the correction finishes, the file is updated when it arrives.
-- `.dictador` documents from version 1.1 and earlier still open; saving them creates a new `.txt` and leaves the
-  original untouched.
+- **Save** creates a **`.dictador`** document (JSON) with everything: each paragraph with its original, correction and
+  status, the mode and the special names. When reopened, dictation continues at the end and any pending correction is
+  finished.
+- **Export** (`Ctrl+E`) makes a copy as **Word** (`.docx`), **PDF**, **text only** (`.txt`) or **Markdown** (`.md`).
+- `.txt` and `.md` files can be opened too. A `.txt` is saved in the same file, with the text alone.
+- If you save before the correction finishes, the file is updated when it arrives.
 - **Transcribe files** (`Ctrl+T` or **More › Transcribe audio files**): choose one or more audio or video files
   (`.wav`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.flac`, `.mp4`…) and they are written into a new document, using the
   chosen mode and the corrector. With several, each one starts with its name as a title. "Stop" ends it and keeps
   what is already written.
-- Save as Word (`Ctrl+E`), export to `.md`; `.md` files can be opened too.
 - Recovery autosave every 60 s.
 - Models in `%LOCALAPPDATA%\Dictador\models`, warnings and failures in `%LOCALAPPDATA%\Dictador\dictador.log` (never
   what you dictate); settings in `%APPDATA%\Dictador\config.json`.
@@ -113,7 +116,7 @@ paragraph keeps Parakeet's text; it can be retried later from **More**.
 | `Ctrl+Enter` | New paragraph |
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | New / open / save |
 | `Ctrl+T` | Transcribe audio files |
-| `Ctrl+E` | Save as Word document |
+| `Ctrl+E` | Export (Word, PDF, text or Markdown) |
 | `Ctrl+P` | Print |
 | `Ctrl++` / `Ctrl+-` | Larger / smaller text |
 | `F1` | Show the explanation again |

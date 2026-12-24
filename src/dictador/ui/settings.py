@@ -381,7 +381,7 @@ class SettingsDialog(QDialog):
         self.glossary = QPlainTextEdit("\n".join(s.glossary))
         self.glossary.setPlaceholderText(tr("Un nombre por línea"))
         self.glossary.setFixedHeight(120)
-        form.addRow(label(tr("Nombres y palabras\nespeciales")), self.glossary)
+        form.addRow(label(tr("Nombres para todos\nlos documentos")), self.glossary)
 
         # Instrucciones del corrector (system prompt), una por modo.
         from dictador.llm.prompts import presets

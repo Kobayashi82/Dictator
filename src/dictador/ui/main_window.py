@@ -10,8 +10,32 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEventLoop, QProcess, QPropertyAnimation, QRect, QStandardPaths, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QColor, QKeySequence, QLinearGradient, QPainter, QTextDocument
+from PySide6.QtCore import (
+    QByteArray,
+    QEventLoop,
+    QIODevice,
+    QMarginsF,
+    QProcess,
+    QPropertyAnimation,
+    QRect,
+    QSaveFile,
+    QStandardPaths,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QKeySequence,
+    QLinearGradient,
+    QPageLayout,
+    QPageSize,
+    QPainter,
+    QPdfWriter,
+    QTextDocument,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -40,8 +64,15 @@ from dictador.ui.widgets import IconButton, MenuPanel, MicButton, PillButton, Se
 
 log = logging.getLogger(__name__)
 
-SAVE_FILTER = N_("Documento de texto (*.txt)")
-OPEN_FILTER = N_("Documentos (*.txt *.md *.dictador *.dictado)")
+SAVE_FILTER = N_("Documento de Dictador (*.dictador)")
+OPEN_FILTER = N_("Documentos (*.dictador *.dictado *.txt *.md)")
+# Extensión, icono, nombre en el menú y tipo en el diálogo de guardar.
+EXPORT_FORMATS = (
+    (".docx", style.ICON_DOCUMENT, "Word", N_("Documento de Word (*.docx)")),
+    (".pdf", style.ICON_PDF, "PDF", N_("Documento PDF (*.pdf)")),
+    (".txt", style.ICON_FONT, N_("Solo el texto"), N_("Documento de texto (*.txt)")),
+    (".md", style.ICON_CODE, "Markdown", "Markdown (*.md)"),
+)
 FONT_SIZES = (14, 16, 18, 20, 22, 24, 28, 32)
 MODE_OPTIONS = [
     ("prosa", N_("Texto"), N_("Texto normal: se corrigen solas las faltas y la puntuación.")),
@@ -303,9 +334,8 @@ class MainWindow(QMainWindow):
         self.act_open = self._action(tr("Abrir…"), self.file_open, QKeySequence.StandardKey.Open)
         self.act_save = self._action(tr("Guardar"), self.file_save, QKeySequence.StandardKey.Save)
         self.act_save_as = self._action(tr("Guardar con otro nombre…"), self.file_save_as, "Ctrl+Shift+S")
-        self.act_word = self._action(tr("Guardar como documento de Word…"), self.file_export_word, "Ctrl+E")
+        self.act_export = self._action(tr("Exportar a otro formato…"), self.show_export_menu, "Ctrl+E")
         self.act_print = self._action(tr("Imprimir…"), self.file_print, QKeySequence.StandardKey.Print)
-        self.act_export = self._action(tr("Exportar como Markdown…"), self.file_export)
         self.act_transcribe = self._action(tr("Transcribir archivos de audio…"), self.file_transcribe, "Ctrl+T")
         self.act_bigger = self._action(tr("Letra más grande"), lambda: self.change_font(+1), "Ctrl++")
         self.act_smaller = self._action(tr("Letra más pequeña"), lambda: self.change_font(-1), "Ctrl+-")
@@ -325,12 +355,14 @@ class MainWindow(QMainWindow):
             (style.ICON_NEW, tr("Nuevo"), self.act_new),
             (style.ICON_OPEN, tr("Abrir"), self.act_open),
             (style.ICON_SAVE, tr("Guardar"), self.act_save),
-            (style.ICON_WORD, "Word", self.act_word),
+            (style.ICON_EXPORT, tr("Exportar"), self.act_export),
             (style.ICON_PRINT, tr("Imprimir"), self.act_print),
         ):
             b = IconButton(icon, text, act.text().rstrip("…") + f"  ({act.shortcut().toString(QKeySequence.SequenceFormat.NativeText)})")
             b.clicked.connect(act.trigger)
             row.addWidget(b)
+            if act is self.act_export:
+                self.export_button = b
         row.addStretch(1)
         self.mode_control = SegmentedControl(self._mode_options(), header)
         self.mode_control.set_current(self.model.mode, animate=False)
@@ -357,10 +389,10 @@ class MainWindow(QMainWindow):
         if recent:
             panel.add_section(tr("Abrir de nuevo"))
             for f in recent[:4]:
-                panel.add_row(style.ICON_RECENT, Path(f).stem, lambda f=f: self.open_file(Path(f)))
+                name = Path(f).stem if storage.keeps_everything(f) else Path(f).name
+                panel.add_row(style.ICON_RECENT, name, lambda f=f: self.open_file(Path(f)))
         panel.add_section(tr("Documento"))
         panel.add_row(style.ICON_SAVE_AS, tr("Guardar con otro nombre…"), self.act_save_as.trigger)
-        panel.add_row(style.ICON_EXPORT, tr("Exportar como Markdown…"), self.act_export.trigger)
         panel.add_row(style.ICON_AUDIO, tr("Transcribir archivos de audio…"), self.act_transcribe.trigger)
         if self.settings.corrector_enabled:
             panel.add_section(tr("Corrección"))
@@ -377,6 +409,16 @@ class MainWindow(QMainWindow):
         ])
         panel.add_note(self._llm_text())
         return panel
+
+    def export_menu(self) -> MenuPanel:
+        panel = MenuPanel(self)
+        panel.add_section(tr("Exportar como"))
+        for suffix, icon, name, _filter in EXPORT_FORMATS:
+            panel.add_row(icon, tr(name), lambda suffix=suffix: self.file_export(suffix), hint=suffix)
+        return panel
+
+    def show_export_menu(self) -> None:
+        self.export_menu().popup_under(self.export_button, width=340, left=True)
 
     def _show_more_menu(self) -> None:
         self.more_menu().popup_under(self.more_button)
@@ -679,8 +721,8 @@ class MainWindow(QMainWindow):
             return self.file_save()
         return choice == 1
 
-    # Lo que se ha guardado y aún se está corrigiendo se vuelve a guardar solo cuando termina; para eso el documento
-    # tiene que seguir abierto. Por eso, antes de dejarlo, se ofrece esperar.
+    # Lo que se ha guardado y aún se está corrigiendo se vuelve a guardar solo cuando termina. Un .dictador recuerda lo
+    # que le falta y sigue al abrirlo otra vez; en un .txt no cabe, así que antes de dejarlo se ofrece esperar.
 
     def _correcting(self) -> bool:
         return self.corrector.configured and any(p.status in ("pending", "correcting") for p in self.model.paragraphs)
@@ -691,7 +733,8 @@ class MainWindow(QMainWindow):
         self.settle_dictation()
         if not self.maybe_save():
             return False
-        if self.path is None or self.model.modified or not storage.saves_in_place(self.path) or not self._correcting():
+        if (self.path is None or self.model.modified or not storage.saves_in_place(self.path)
+                or storage.keeps_everything(self.path) or not self._correcting()):
             return True
         choice = ask(
             self,
@@ -777,27 +820,29 @@ class MainWindow(QMainWindow):
         if not name:
             return False
         path = Path(name)
-        if path.suffix.lower() != storage.EXTENSION:
+        if path.suffix.lower() not in (*storage.OWN_EXTENSIONS, ".txt"):
             path = path.with_name(path.name + storage.EXTENSION)
-            if path.exists() and ask(self, tr("Ya hay un documento con ese nombre"),
-                                     tr("¿Quiere sustituir «{name}»?", name=path.name),
-                                     [tr("Sustituir"), tr("Cancelar")], primary=1, icon=style.ICON_WARNING) != 0:
+            if not self._may_replace(path):
                 return False
         return self._save_to(path)
+
+    def _may_replace(self, path: Path) -> bool:
+        """El diálogo de Windows pregunta por el nombre que se escribe, no por el que queda al añadirle la extensión."""
+        return not path.exists() or ask(
+            self, tr("Ya hay un documento con ese nombre"), tr("¿Quiere sustituir «{name}»?", name=path.name),
+            [tr("Sustituir"), tr("Cancelar")], primary=1, icon=style.ICON_WARNING) == 0
 
     def _save_to(self, path: Path) -> bool:
         self.editor.reconcile()
         try:
-            storage.save_text(path, self.model.paragraphs)
+            storage.save_document(path, self.model.paragraphs, self.model.mode, self.model.glossary)
         except OSError as e:
             log.warning("No se ha podido guardar: %s", e)
             tell(self, tr("No se ha podido guardar"),
                  tr("Pruebe a guardarlo en otra carpeta.") + "\n\n" + tr("(Detalle: {detail})", detail=e), warning=True)
             return False
-        if self.path is not None and not storage.saves_in_place(self.path):
-            # Era un documento de antes: a partir de ahora se trabaja con el de texto (el otro se queda donde estaba).
-            self.settings.recent_files = [f for f in self.settings.recent_files if Path(f) != self.path]
-            self.settings.glossary = self._glossary()  # en el texto no cabe: sus nombres pasan a los generales
+        if self.model.glossary and not storage.keeps_everything(path):
+            self.settings.glossary = self._glossary()  # en el texto no caben: sus nombres pasan a los generales
             self.model.glossary = []
         self.path = path
         self.model.set_modified(False)
@@ -810,7 +855,7 @@ class MainWindow(QMainWindow):
     def _save_corrected(self) -> None:
         """El documento ya estaba guardado y ha llegado una corrección: se guarda otra vez, sin decir nada."""
         try:
-            storage.save_text(self.path, self.model.paragraphs)
+            storage.save_document(self.path, self.model.paragraphs, self.model.mode, self.model.glossary)
         except OSError as e:
             log.warning("No se ha podido guardar lo corregido: %s", e)
             return  # queda como modificado: al cerrar, se preguntará
@@ -824,35 +869,43 @@ class MainWindow(QMainWindow):
         name = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title).split())[:80].strip(" .")
         return documents_dir() / (name or tr("Mi documento"))
 
-    def file_export_word(self) -> None:
+    def file_export(self, suffix: str) -> None:
+        """Una copia en otro formato: el documento abierto sigue siendo el mismo."""
         self.editor.reconcile()
-        name, _ = QFileDialog.getSaveFileName(
-            self, tr("Guardar como documento de Word"), str(self._export_base()) + ".docx", tr("Documento de Word (*.docx)")
-        )
+        kind = next(f for s, _icon, _name, f in EXPORT_FORMATS if s == suffix)
+        name, _ = QFileDialog.getSaveFileName(self, tr("Exportar"), str(self._export_base()) + suffix, tr(kind))
         if not name:
             return
-        path = Path(name) if name.lower().endswith(".docx") else Path(name + ".docx")
+        path = Path(name)
+        if path.suffix.lower() != suffix:
+            path = path.with_name(path.name + suffix)
+            if not self._may_replace(path):
+                return
         try:
-            storage.export(path, self.model.paragraphs)
+            if suffix == ".pdf":
+                self._export_pdf(path)
+            else:
+                storage.export(path, self.model.paragraphs)
         except (OSError, storage.StorageError) as e:
-            tell(self, tr("No se ha podido guardar"),
-                 tr("¿Está ese documento abierto en Word? Ciérrelo y vuelva a probar.") + "\n\n"
+            log.warning("No se ha podido exportar: %s", e)
+            tell(self, tr("No se ha podido exportar"),
+                 tr("¿Está ese documento abierto en otro programa? Ciérrelo y vuelva a probar.") + "\n\n"
                  + tr("(Detalle: {detail})", detail=e), warning=True)
             return
-        self.notify(tr("Guardado como documento de Word: {name}", name=path.name), 3500)
+        self.notify(tr("Exportado: {name}", name=path.name), 3500)
 
-    def file_export(self) -> None:
-        self.editor.reconcile()
-        name, _ = QFileDialog.getSaveFileName(self, tr("Exportar"), str(self._export_base()) + ".md", "Markdown (*.md)")
-        if not name:
-            return
-        path = Path(name) if name.lower().endswith(".md") else Path(name + ".md")
-        try:
-            storage.export(path, self.model.paragraphs)
-        except (OSError, storage.StorageError) as e:
-            tell(self, tr("No se ha podido exportar"), str(e), warning=True)
-            return
-        self.notify(tr("Exportado: {name}", name=path.name))
+    def _export_pdf(self, path: Path) -> None:
+        file = QSaveFile(str(path))  # QPdfWriter no avisa si no puede escribir; esto sí, y no deja nada a medias
+        if not file.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise OSError(file.errorString())
+        pdf = QPdfWriter(file)
+        pdf.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        pdf.setPageMargins(QMarginsF(5, 5, 5, 5), QPageLayout.Unit.Millimeter)  # al imprimir, Qt añade otros 2 cm
+        pdf.setTitle(self._export_base().name)
+        pdf.setCreator("Dictador")
+        self.printable_document().print_(pdf)
+        if not file.commit():
+            raise OSError(file.errorString())
 
     def file_print(self) -> None:
         from PySide6.QtPrintSupport import QPrintDialog, QPrinter
@@ -1094,7 +1147,7 @@ class MainWindow(QMainWindow):
         if self.model.apply_correction(p.id, raw, corrected, reason) and corrected != raw:
             self.editor.flash(p.id)
         if saved:
-            if p.text == before:
+            if p.text == before and not storage.keeps_everything(self.path):
                 self.model.set_modified(False)
             else:
                 self._save_corrected()
@@ -1149,8 +1202,8 @@ class MainWindow(QMainWindow):
         choice = ask(
             self,
             tr("¿Volver a corregir todo?"),
-            tr("Se volverán a corregir los párrafos que ha dictado desde que abrió el documento y que no haya cambiado a "
-               "mano, partiendo de lo que se oyó."),
+            tr("Se volverán a corregir todos los párrafos dictados que no haya cambiado a mano, partiendo de lo que se "
+               "oyó al dictar."),
             [tr("Corregir de nuevo"), tr("Cancelar")],
         )
         if choice != 0:
@@ -1160,11 +1213,10 @@ class MainWindow(QMainWindow):
                 self.model.request_recorrect(p.id)
 
     def edit_glossary(self) -> None:
-        dialog = GlossaryDialog(self._glossary(), self)
-        if dialog.exec():
-            self.settings.glossary = dialog.terms()
-            self.model.glossary = []  # los de un documento de antes ya están entre los generales
-            self.save_settings()
+        dialog = GlossaryDialog(self.model.glossary, self)
+        if dialog.exec() and dialog.terms() != self.model.glossary:
+            self.model.glossary = dialog.terms()
+            self.model.set_modified(True)
 
     def open_settings(self) -> None:
         from dictador.ui.settings import SettingsDialog

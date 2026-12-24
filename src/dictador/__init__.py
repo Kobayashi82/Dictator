@@ -1,3 +1,3 @@
 """Dictador: dictado por voz a un documento, con corrección por LLM local."""
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"

@@ -1,4 +1,4 @@
-"""La ventana y sus documentos: posición, guardar en .txt, el corrector apagado y lo que se corrige tarde."""
+"""La ventana y sus documentos: posición, guardar, exportar, el corrector apagado y lo que se corrige tarde."""
 
 import os
 import time
@@ -113,48 +113,92 @@ def choose(monkeypatch, path):
     return seen
 
 
-def test_documents_are_saved_as_text(app, make, monkeypatch, tmp_path):
+def test_documents_are_saved_and_opened(app, make, monkeypatch, tmp_path):
     w = make(mode="ninguno")
     w.model.add_title("Carta: a María")
     dictate(w, "Hola.", "ninguno")
     seen = choose(monkeypatch, tmp_path / "carta")
     assert w.file_save()
-    assert seen["start"].endswith("Carta a María.txt") and "*.txt" in seen["filters"]
-    assert (tmp_path / "carta.txt").read_text("utf-8") == "Carta: a María\n\nHola.\n"
-    assert w.path == tmp_path / "carta.txt" and not w.model.modified
+    assert seen["start"].endswith("Carta a María.dictador") and "*.dictador" in seen["filters"]
+    assert w.path == tmp_path / "carta.dictador" and not w.model.modified
     dictate(w, "Adiós.", "ninguno")
     assert w.file_save()  # ya no pregunta el nombre
     w.file_new()
-    choose(monkeypatch, tmp_path / "carta.txt")
+    choose(monkeypatch, tmp_path / "carta.dictador")
     w.file_open()
     assert [p.text for p in w.model.paragraphs] == ["Carta: a María", "Hola.", "Adiós."]
-    assert not w.model.modified and w.settings.recent_files == [str(tmp_path / "carta.txt")]
+    assert w.model.paragraphs[0].style == "title" and w.model.paragraphs[1].raw == "Hola."
+    assert not w.model.modified and w.settings.recent_files == [str(tmp_path / "carta.dictador")]
 
 
 def test_name_without_extension_does_not_overwrite(app, make, monkeypatch, tmp_path, answers):
     w = make()
-    (tmp_path / "carta.txt").write_text("Otra.", "utf-8")
+    (tmp_path / "carta.dictador").write_text("Otra.", "utf-8")
     dictate(w, "Hola.", "ninguno")
     choose(monkeypatch, tmp_path / "carta")
     answers.append("Cancelar")
     assert not w.file_save()
-    assert (tmp_path / "carta.txt").read_text("utf-8") == "Otra."
+    assert (tmp_path / "carta.dictador").read_text("utf-8") == "Otra."
 
 
-def test_old_documents_open_and_are_saved_as_text(app, make, monkeypatch, tmp_path):
-    old = tmp_path / "novela.dictador"
-    storage.save(old, [Paragraph(raw="era un viejo", corrected="Era un viejo.", status="corrected")], "poesia", ["Santiago"])
-    before = old.read_bytes()
+def test_text_files_are_saved_where_they_were(app, make, monkeypatch, tmp_path):
+    path = tmp_path / "carta.txt"
+    path.write_text("Hola.\n", "utf-8")
     w = make(glossary=["Macondo"])
-    w.open_file(old)
-    assert w.model.mode == "poesia" and w._glossary() == ["Macondo", "Santiago"]
-    seen = choose(monkeypatch, tmp_path / "novela.txt")
-    assert w.file_save()
-    assert seen["start"] == str(tmp_path / "novela.txt")
-    assert (tmp_path / "novela.txt").read_text("utf-8") == "Era un viejo.\n"
-    assert old.read_bytes() == before
-    assert w.settings.recent_files == [str(tmp_path / "novela.txt")]
-    assert w.settings.glossary == ["Macondo", "Santiago"]
+    w.open_file(path)
+    dictate(w, "Adiós.", "ninguno")
+    w.model.glossary = ["Santiago"]
+    assert w.file_save() and path.read_text("utf-8") == "Hola.\n\nAdiós.\n"
+    # En el texto no caben los nombres del documento: pasan a los generales.
+    assert w.settings.glossary == ["Macondo", "Santiago"] and w.model.glossary == []
+    seen = choose(monkeypatch, tmp_path / "carta.dictador")
+    assert w.file_save_as()
+    assert seen["start"] == str(tmp_path / "carta.dictador") and w.path == tmp_path / "carta.dictador"
+
+
+def test_markdown_is_not_overwritten(app, make, monkeypatch, tmp_path):
+    path = tmp_path / "notas.md"
+    path.write_text("Hola, **mundo**.\n", "utf-8")
+    w = make()
+    w.open_file(path)
+    choose(monkeypatch, tmp_path / "notas.dictador")
+    assert w.file_save() and w.path == tmp_path / "notas.dictador"
+    assert path.read_text("utf-8") == "Hola, **mundo**.\n"
+
+
+@pytest.mark.parametrize("suffix, start", [(".docx", b"PK"), (".pdf", b"%PDF"), (".txt", b"Hola."), (".md", b"Hola.")])
+def test_export(app, make, monkeypatch, tmp_path, answers, suffix, start):
+    w = make(mode="ninguno")
+    dictate(w, "Hola.", "ninguno")
+    w._save_to(tmp_path / "carta.dictador")
+    seen = choose(monkeypatch, tmp_path / "copia")
+    w.file_export(suffix)
+    assert seen["start"] == str(tmp_path / f"carta{suffix}") and f"*{suffix}" in seen["filters"]
+    copy = tmp_path / f"copia{suffix}"
+    assert copy.read_bytes().startswith(start)
+    # Es una copia: se sigue en el mismo documento.
+    assert w.path == tmp_path / "carta.dictador" and w.settings.recent_files == [str(w.path)]
+
+    # Con la copia abierta en otro programa, se dice y se queda como estaba.
+    before = copy.read_bytes()
+    answers.append("Sustituir")
+    dictate(w, "Más.", "ninguno")
+    with copy.open("rb"):
+        w.file_export(suffix)
+    assert answers.asked[-1].startswith("No se ha podido exportar") and copy.read_bytes() == before
+    assert sorted(f.name for f in tmp_path.iterdir()) == sorted(["carta.dictador", copy.name])
+
+
+def test_export_menu_offers_every_format(app, make):
+    w = make()
+    assert [w.act_export.shortcut().toString(), w.export_button.isEnabled()] == ["Ctrl+E", True]
+    chosen = []
+    w.file_export = chosen.append
+    menu = w.export_menu()
+    for row in menu.rows:
+        row.click()
+    wait(app, lambda: len(chosen) == 4, 2)
+    assert chosen == [".docx", ".pdf", ".txt", ".md"]
 
 
 def test_unreadable_document_is_explained(app, make, tmp_path, answers):
@@ -164,22 +208,24 @@ def test_unreadable_document_is_explained(app, make, tmp_path, answers):
     assert w.path is None
 
 
-def test_mode_and_names_do_not_touch_the_document(app, make, monkeypatch):
+def test_names_belong_to_the_document(app, make, monkeypatch, tmp_path):
     w = make()
     w.set_mode("notas")
     assert not w.model.modified
 
     class Names:
         def __init__(self, terms, _parent):
-            assert terms == ["Macondo"]
+            assert terms == []
 
         exec = staticmethod(lambda: True)
-        terms = staticmethod(lambda: ["Macondo", "Úrsula"])
+        terms = staticmethod(lambda: ["Úrsula"])
 
     w.settings.glossary = ["Macondo"]
     monkeypatch.setattr(mw, "GlossaryDialog", Names)
     w.edit_glossary()
-    assert not w.model.modified and Settings.load().glossary == ["Macondo", "Úrsula"]
+    assert w.model.modified and w._glossary() == ["Macondo", "Úrsula"]
+    assert w._save_to(tmp_path / "a.dictador") and w.settings.glossary == ["Macondo"]
+    assert storage.load(tmp_path / "a.dictador")[1:] == ("notas", ["Úrsula"])
 
 
 def test_last_words_stay_in_their_document(app, make, answers):
@@ -223,6 +269,24 @@ def test_late_corrections_reach_the_saved_document(app, make, tmp_path):
     slow.go.set()
     wait(app, lambda: p.status == "corrected")
     assert path.read_text("utf-8") == "Nadie esperaba.\n" and not w.model.modified
+
+
+def test_corrections_go_on_when_the_document_is_opened_again(app, make, tmp_path, answers):
+    w = make()
+    slow = SlowCorrector()
+    w.corrector.set_client(slow)
+    dictate(w, "nadie esperava")
+    path = tmp_path / "a.dictador"
+    w._save_to(path)
+    w.file_new()  # no pregunta: el documento recuerda lo que le falta
+    assert w.path is None and answers.asked == []
+    slow.go.set()
+    w.open_file(path)
+    p = w.model.paragraphs[0]
+    wait(app, lambda: p.status == "corrected")
+    assert not w.model.modified
+    saved = storage.load(path)[0][0]
+    assert (saved.raw, saved.text, saved.status) == ("nadie esperava", "Nadie esperaba.", "corrected")
 
 
 def test_late_corrections_do_not_save_what_was_not_saved(app, make, tmp_path):

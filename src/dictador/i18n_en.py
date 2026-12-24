@@ -81,10 +81,12 @@ EN = {
         "does so on this computer, without sending anything to the internet.",
     "Dictando…": "Dictating…",
     "Documento": "Document",
+    "Documento PDF (*.pdf)": "PDF document (*.pdf)",
+    "Documento de Dictador (*.dictador)": "Dictador document (*.dictador)",
     "Documento de Word (*.docx)": "Word document (*.docx)",
     "Documento de texto (*.txt)": "Text document (*.txt)",
     "Documento nuevo": "New document",
-    "Documentos (*.txt *.md *.dictador *.dictado)": "Documents (*.txt *.md *.dictador *.dictado)",
+    "Documentos (*.dictador *.dictado *.txt *.md)": "Documents (*.dictador *.dictado *.txt *.md)",
     "Dónde trabaja": "Where it runs",
     "Editado a mano": "Edited by hand",
     "El antivirus ha bloqueado {name}.": "The antivirus has blocked {name}.",
@@ -148,16 +150,14 @@ EN = {
     "Exigencia del micrófono (0,1–0,95)": "Microphone strictness (0.1–0.95)",
     "Exportado: {name}": "Exported: {name}",
     "Exportar": "Export",
-    "Exportar como Markdown…": "Export as Markdown…",
+    "Exportar a otro formato…": "Export to another format…",
+    "Exportar como": "Export as",
     "Falta descargar el corrector": "The corrector has not been downloaded",
     "Falta descargar el corrector (Más › Ajustes › Corrector).":
         "The corrector still needs to be downloaded (More › Settings › Corrector).",
     "Formato de exportación no admitido: {suffix}": "Export format not supported: {suffix}",
     "Guardado": "Saved",
-    "Guardado como documento de Word: {name}": "Saved as a Word document: {name}",
     "Guardar": "Save",
-    "Guardar como documento de Word": "Save as a Word document",
-    "Guardar como documento de Word…": "Save as a Word document…",
     "Guardar con otro nombre…": "Save with another name…",
     "Guardar el audio para diagnóstico": "Save the audio for diagnostics",
     "Guardar el documento": "Save the document",
@@ -248,11 +248,11 @@ EN = {
     "No se puede leer el archivo: {error}": "Cannot read the file: {error}",
     "No, empezar de cero": "No, start from scratch",
     "No, escribir tal como se oye": "No, write it just as it is heard",
-    "Nombres de personas, lugares y palabras poco corrientes, uno por línea.\nEl corrector los respetará y los "
-    "escribirá bien en todos los documentos.":
-        "Names of people, places and unusual words, one per line.\nThe corrector will respect them and spell them "
-        "right in every document.",
-    "Nombres y palabras\nespeciales": "Special names\nand words",
+    "Nombres de personas, lugares y palabras poco corrientes de este documento, uno por línea.\nSe guardan con él y "
+    "se suman a los que haya en Ajustes para todos los documentos.":
+        "Names of people, places and unusual words in this document, one per line.\nThey are saved with it and "
+        "added to the ones in Settings for every document.",
+    "Nombres para todos\nlos documentos": "Names for every\ndocument",
     "Nombres y palabras especiales": "Special names and words",
     "Nombres y palabras especiales…": "Names and special words…",
     "Normal": "Normal",
@@ -305,10 +305,10 @@ EN = {
     "Salir": "Quit",
     "Se ha cortado la conexión con {host}. Compruebe que el ordenador está conectado a internet.":
         "The connection to {host} was lost. Check that the computer is connected to the internet.",
-    "Se volverán a corregir los párrafos que ha dictado desde que abrió el documento y que no haya cambiado a mano, "
-    "partiendo de lo que se oyó.":
-        "The paragraphs you have dictated since you opened the document and haven't changed by hand will be "
-        "corrected again, starting from what was heard.",
+    "Se volverán a corregir todos los párrafos dictados que no haya cambiado a mano, partiendo de lo que se oyó al "
+    "dictar.":
+        "Every dictated paragraph you haven't changed by hand will be corrected again, starting from what was heard "
+        "while dictating.",
     "Seguir sin el corrector": "Go on without the corrector",
     "Seguir sin esperar": "Go on without waiting",
     "Servidor externo": "External server",
@@ -322,6 +322,7 @@ EN = {
     "Siguiente": "Next",
     "Silencio para empezar un párrafo": "Silence to start a paragraph",
     "Sin corregir": "No correction",
+    "Solo el texto": "Text only",
     "Son las de serie.": "These are the defaults.",
     "Son {size} MB y solo hay que hacerlo una vez. Hasta entonces se escribirá lo que diga, sin corregir.":
         "It's {size} MB and you only need to do it once. Until then, what you say will be written without "
@@ -385,8 +386,8 @@ EN = {
     "¡Todo preparado!": "Everything's ready!",
     "«punto y aparte», «borra la última frase», «título: …»":
         "«new paragraph», «delete last sentence», «title: …»",
-    "¿Está ese documento abierto en Word? Ciérrelo y vuelva a probar.":
-        "Is that document open in Word? Close it and try again.",
+    "¿Está ese documento abierto en otro programa? Ciérrelo y vuelva a probar.":
+        "Is that document open in another program? Close it and try again.",
     "¿No le oye? Elegir otro micrófono": "Can't hear you? Choose another microphone",
     "¿Quiere guardar lo que ha escrito?": "Do you want to save what you've written?",
     "¿Quiere que se corrijan las faltas?": "Do you want mistakes to be corrected?",

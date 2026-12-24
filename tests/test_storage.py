@@ -149,7 +149,15 @@ def test_old_dictado_files_still_open(tmp_path):
                     encoding="utf-8")
     paragraphs, mode, _ = storage.open_document(path, "poesia")
     assert [p.text for p in paragraphs] == ["Hola."] and mode == "prosa"
-    assert not storage.saves_in_place(path) and storage.saves_in_place(tmp_path / "nuevo.txt")
+    storage.save_document(path, paragraphs, mode, ["Santiago"])
+    assert storage.load(path)[1:] == ("prosa", ["Santiago"])
+
+
+def test_what_each_kind_of_file_keeps(tmp_path):
+    kinds = {k: (storage.saves_in_place(k), storage.keeps_everything(k)) for k in ("a.dictador", "a.DICTADO", "a.txt", "a.md")}
+    assert kinds == {"a.dictador": (True, True), "a.DICTADO": (True, True), "a.txt": (True, False), "a.md": (False, False)}
+    storage.save_document(tmp_path / "a.txt", sample(), "prosa", ["Santiago"])
+    assert (tmp_path / "a.txt").read_text("utf-8") == storage.export_text(sample())
 
 
 def test_old_folders_are_migrated(tmp_path, monkeypatch):

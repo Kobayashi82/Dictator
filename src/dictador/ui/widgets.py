@@ -803,13 +803,14 @@ class MenuPanel(QWidget):
         self.close()
         QTimer.singleShot(0, slot)  # los diálogos se abren con el panel ya cerrado
 
-    def popup_under(self, widget: QWidget) -> None:
-        """Se abre debajo del botón, alineado con su borde derecho y sin salirse de la pantalla."""
-        self.setFixedWidth(420)
+    def popup_under(self, widget: QWidget, width: int = 420, left: bool = False) -> None:
+        """Se abre debajo del botón, alineado con su borde derecho (o el izquierdo) y sin salirse de la pantalla."""
+        self.setFixedWidth(width)
         self.adjustSize()
-        anchor = widget.mapToGlobal(widget.rect().bottomRight())
+        anchor = widget.mapToGlobal(widget.rect().bottomLeft() if left else widget.rect().bottomRight())
         screen = widget.screen().availableGeometry()
-        x = max(screen.left(), min(anchor.x() - self.width() + 16, screen.right() - self.width()))
+        x = anchor.x() - 16 if left else anchor.x() - self.width() + 16
+        x = max(screen.left(), min(x, screen.right() - self.width()))
         y = max(screen.top(), min(anchor.y() - 4, screen.bottom() - self.height()))
         self.move(x, y)
         self.show()

@@ -19,8 +19,9 @@ Todo pasa en el propio equipo (solo hace falta conexión para descargar los mode
 
 Descarga **`Instalar Dictador.exe`** (~85 MB) de la [última versión](https://gitea.kobayashi82.net/Kobayashi82/Dictator/releases/latest).
 
-Instala para el usuario sin pedir permisos de administrador, pone el icono en el escritorio y en el menú Inicio y
-aparece en «Abrir con» de los `.txt`. Al abrir el programa por primera vez, un **asistente** con letra grande:
+Instala para el usuario sin pedir permisos de administrador, pone el icono en el escritorio y en el menú Inicio, hace
+que los documentos `.dictador` se abran con doble clic y aparece en «Abrir con» de los `.txt`. Al abrir el programa por
+primera vez, un **asistente** con letra grande:
 
 1. da la bienvenida;
 2. pregunta si se quiere el **corrector** (si no, no se descarga);
@@ -45,15 +46,15 @@ Micrófono → Silero VAD → frases (pausa corta) → Parakeet → editor
 - **Pausa corta** (0,8 s): cierra la frase.
 - **Pausa larga** (2,5 s), «punto y aparte», `Ctrl+Intro` o parar: cierra el párrafo y lo manda al corrector.
 - **Poesía:** pausas propias, más cortas: 0,35 s cierra el verso (cada uno en su línea) y 1,3 s la estrofa.
-- Cada párrafo conserva el **texto original y el corregido** mientras el documento está abierto. Con **Más › Marcar lo que se ha corregido**, una marca
+- Cada párrafo guarda el **texto original y el corregido**. Con **Más › Marcar lo que se ha corregido**, una marca
   en el margen indica su estado (azul = corrigiendo, verde = corregido, naranja = corrección descartada, morado =
   editado a mano); con un clic en ella (o con el botón derecho) se ven los cambios, se vuelve al original o se
   corrige otra vez. Si editas un párrafo a mano, el corrector ya no lo toca.
 - **Modos:** Texto, Poesía, Lista y Sin corregir.
 - **Órdenes de voz:** «punto y aparte», «nuevo párrafo», «nueva estrofa», «borra la última frase», «título …». En
   inglés: "new paragraph", "new stanza", "delete last sentence" / "scratch that", "title …".
-- **Nombres y palabras especiales** (glosario), para que el corrector respete los nombres propios y el vocabulario
-  raro.
+- **Nombres y palabras especiales** (glosario), generales y por documento, para que el corrector respete los nombres
+  propios y el vocabulario raro.
 - Tema claro y oscuro; por defecto, el de Windows. La ventana recuerda su tamaño y su sitio.
 
 ## El corrector
@@ -92,15 +93,14 @@ y el párrafo se queda con el texto de Parakeet; se puede reintentar después de
 
 ## Archivos
 
-- Los documentos son **`.txt`** normales (UTF-8, un párrafo por bloque), que se abren en cualquier programa. Al
-  reabrirlos, el dictado sigue al final. Si se guarda antes de que termine la corrección, el archivo se actualiza solo
-  al llegar.
-- Los `.dictador` de la versión 1.1 y anteriores se siguen abriendo; al guardarlos, pasan a un `.txt` nuevo y el
-  original se queda como estaba.
+- **Guardar** crea un documento **`.dictador`** (JSON) con todo: cada párrafo con su original, su corrección y su estado,
+  el modo y los nombres especiales. Al reabrirlo, el dictado sigue al final y se corrige lo que faltara.
+- **Exportar** (`Ctrl+E`) saca una copia en **Word** (`.docx`), **PDF**, **solo el texto** (`.txt`) o **Markdown** (`.md`).
+- También se abren `.txt` y `.md`. Un `.txt` se guarda en el mismo archivo, solo con el texto.
+- Si se guarda antes de que termine la corrección, el archivo se actualiza solo al llegar.
 - **Transcribir archivos** (`Ctrl+T` o **Más › Transcribir archivos de audio**): elige uno o varios audios o vídeos
   (`.wav`, `.mp3`, `.ogg`, `.opus`, `.m4a`, `.flac`, `.mp4`…) y los escribe en un documento nuevo, con el modo elegido
   y el corrector. Si son varios, cada uno empieza con su nombre como título. «Parar» lo detiene y deja lo ya escrito.
-- Guardar como Word (`Ctrl+E`), exportar a `.md`; abrir también `.md`.
 - Copia de recuperación cada 60 s.
 - Modelos en `%LOCALAPPDATA%\Dictador\models`, avisos y fallos en `%LOCALAPPDATA%\Dictador\dictador.log` (nunca lo
   que se dicta); ajustes en `%APPDATA%\Dictador\config.json`.
@@ -113,7 +113,7 @@ y el párrafo se queda con el texto de Parakeet; se puede reintentar después de
 | `Ctrl+Intro` | Nuevo párrafo |
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | Nuevo / abrir / guardar |
 | `Ctrl+T` | Transcribir archivos de audio |
-| `Ctrl+E` | Guardar como documento de Word |
+| `Ctrl+E` | Exportar (Word, PDF, texto o Markdown) |
 | `Ctrl+P` | Imprimir |
 | `Ctrl++` / `Ctrl+-` | Letra más grande / más pequeña |
 | `F1` | Ver la explicación otra vez |
